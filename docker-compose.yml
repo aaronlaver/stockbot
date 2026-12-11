@@ -1,0 +1,48 @@
+# The app. Postgres runs separately: see deploy/postgis/ and start that first.
+#
+#   docker compose up -d --build     start everything
+#   docker compose logs -f           follow logs
+#   docker compose run --rm scheduler stockbot report --horizon 1d
+name: stockbot
+
+x-app: &app
+  build: .
+  image: stockbot:latest
+  env_file: .env
+  restart: unless-stopped
+  networks: [stockbot-db]
+  volumes:
+    - ./exports:/app/exports
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  # Waits for Postgres, applies migrations, then exits. The others start after it succeeds.
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["sh", "-c", "stockbot wait-db && stockbot init-db"]
+
+  # Live news websocket. Stores and scores articles as they arrive.
+  stream:
+    <<: *app
+    command: ["stockbot", "stream"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Every 15 minutes: fill any ingest gaps, retry failed scores, compute forward returns.
+  scheduler:
+    <<: *app
+    command: ["stockbot", "loop", "--interval", "900"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  stockbot-db:
+    external: true
+    name: stockbot-db

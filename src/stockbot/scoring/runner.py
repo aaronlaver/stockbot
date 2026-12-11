@@ -1,19 +1,28 @@
-"""Find articles that need scoring, score them, and record the outcome per article."""
+"""Find articles that need scoring, score them, and record the outcome per article.
+
+Safe to run from more than one process at once (for example the live stream and the
+scheduled loop): a process claims an article by marking its job "running" before calling
+the LLM, and a claim abandoned by a crashed process becomes retryable after a timeout.
+"""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import timedelta
 
 from sqlalchemy import and_, delete, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from stockbot.db.models import Article, Score, ScoreJob
 from stockbot.scoring.openai_scorer import Scorer, reconcile
 from stockbot.scoring.schema import PROMPT_VERSION, ArticleInput
-from stockbot.timeutil import ensure_utc
+from stockbot.timeutil import ensure_utc, utcnow
 
 log = logging.getLogger(__name__)
+
+STALE_CLAIM = timedelta(minutes=10)
 
 
 @dataclass
@@ -21,12 +30,14 @@ class ScoreStats:
     scored: int = 0
     failed: int = 0
     skipped: int = 0
+    busy: int = 0
 
 
 def pending_articles(
     session: Session, max_attempts: int, limit: int, prompt_version: str = PROMPT_VERSION
 ) -> list[Article]:
     """Articles with no job for this prompt version, or a retryable one. Oldest first."""
+    stale = utcnow() - STALE_CLAIM
     stmt = (
         select(Article)
         .outerjoin(
@@ -38,6 +49,7 @@ def pending_articles(
                 ScoreJob.article_id.is_(None),
                 ScoreJob.status == "pending",
                 and_(ScoreJob.status == "failed", ScoreJob.attempts < max_attempts),
+                and_(ScoreJob.status == "running", ScoreJob.updated_at < stale),
             )
         )
         .order_by(Article.created_at)
@@ -46,12 +58,34 @@ def pending_articles(
     return list(session.scalars(stmt))
 
 
-def _job(session: Session, article_id: int, prompt_version: str) -> ScoreJob:
-    job = session.get(ScoreJob, (article_id, prompt_version))
+def _claim(session: Session, article_id: int, prompt_version: str, max_attempts: int | None) -> ScoreJob | None:
+    """Mark the job running and commit. Returns None if another process holds or finished it."""
+    job = session.get(ScoreJob, (article_id, prompt_version), populate_existing=True)
     if job is None:
         job = ScoreJob(article_id=article_id, prompt_version=prompt_version, status="pending", attempts=0)
         session.add(job)
+    else:
+        claimable = (
+            job.status == "pending"
+            or (job.status == "failed" and (max_attempts is None or job.attempts < max_attempts))
+            or (job.status == "running" and ensure_utc(job.updated_at) < utcnow() - STALE_CLAIM)
+        )
+        if not claimable:
+            return None
+    job.status = "running"
+    job.updated_at = utcnow()
+    try:
+        session.commit()
+    except IntegrityError:  # another process created the job first
+        session.rollback()
+        return None
     return job
+
+
+def _finish(session: Session, job: ScoreJob, status: str, error: str | None) -> str:
+    job.status, job.last_error = status, error
+    session.commit()
+    return status
 
 
 def score_article(
@@ -60,19 +94,18 @@ def score_article(
     scorer: Scorer,
     max_symbols: int,
     prompt_version: str = PROMPT_VERSION,
+    max_attempts: int | None = None,
 ) -> str:
-    """Score one article and commit. Returns the job status: done, failed, or skipped."""
-    job = _job(session, article.id, prompt_version)
-    symbols = tuple(article.symbol_list)
+    """Score one article. Returns the outcome: done, failed, skipped, or busy."""
+    job = _claim(session, article.id, prompt_version, max_attempts)
+    if job is None:
+        return "busy"
 
+    symbols = tuple(article.symbol_list)
     if not symbols:
-        job.status, job.last_error = "skipped", "no symbols"
-        session.commit()
-        return job.status
+        return _finish(session, job, "skipped", "no symbols")
     if len(symbols) > max_symbols:
-        job.status, job.last_error = "skipped", f"{len(symbols)} symbols > max {max_symbols}"
-        session.commit()
-        return job.status
+        return _finish(session, job, "skipped", f"{len(symbols)} symbols > max {max_symbols}")
 
     article_input = ArticleInput(
         article_id=article.id,
@@ -83,15 +116,14 @@ def score_article(
         published_at=ensure_utc(article.created_at),
     )
     job.attempts += 1
+    session.commit()
     try:
         assessments = reconcile(symbols, scorer.assess(article_input))
         if not assessments:
             raise RuntimeError("model returned no usable assessments")
     except Exception as e:
-        job.status, job.last_error = "failed", str(e)[:2000]
-        session.commit()
         log.warning("scoring failed for article %s (attempt %d): %s", article.id, job.attempts, e)
-        return job.status
+        return _finish(session, job, "failed", str(e)[:2000])
 
     # Replace any partial results from an earlier attempt
     session.execute(
@@ -112,9 +144,12 @@ def score_article(
                 rationale=a.rationale,
             )
         )
-    job.status, job.last_error = "done", None
-    session.commit()
-    return job.status
+    try:
+        return _finish(session, job, "done", None)
+    except IntegrityError:
+        session.rollback()
+        log.info("article %s was scored by another process; keeping theirs", article.id)
+        return "busy"
 
 
 def run_scoring(
@@ -122,11 +157,13 @@ def run_scoring(
 ) -> ScoreStats:
     stats = ScoreStats()
     for article in pending_articles(session, max_attempts, limit):
-        status = score_article(session, article, scorer, max_symbols)
+        status = score_article(session, article, scorer, max_symbols, max_attempts=max_attempts)
         if status == "done":
             stats.scored += 1
         elif status == "failed":
             stats.failed += 1
+        elif status == "busy":
+            stats.busy += 1
         else:
             stats.skipped += 1
     log.info("scoring: %s", stats)

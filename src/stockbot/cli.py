@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Optional
@@ -158,12 +159,68 @@ def run(
     eval_limit: Annotated[int, typer.Option()] = 500,
 ) -> None:
     """One full cycle: ingest new news, score it, evaluate. Safe to run from cron."""
+    s = get_settings()
+    _setup(s)
+    _cycle(s, first_run_days, score_limit, eval_limit)
+
+
+@app.command()
+def loop(
+    interval: Annotated[int, typer.Option(help="Seconds between cycle starts")] = 900,
+    first_run_days: Annotated[int, typer.Option(help="Backfill window when the DB is empty")] = 3,
+    score_limit: Annotated[int, typer.Option()] = 200,
+    eval_limit: Annotated[int, typer.Option()] = 500,
+) -> None:
+    """Run a full cycle every --interval seconds, forever. A failed cycle is logged, not fatal."""
+    import signal
+    import threading
+
+    s = get_settings()
+    _setup(s)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+
+    log.info("loop starting, interval %ss", interval)
+    while not stop.is_set():
+        started = time.monotonic()
+        try:
+            _cycle(s, first_run_days, score_limit, eval_limit)
+        except Exception:
+            log.exception("cycle failed; will retry next interval")
+        stop.wait(max(0.0, interval - (time.monotonic() - started)))
+    log.info("loop stopped")
+
+
+@app.command("wait-db")
+def wait_db(timeout: Annotated[int, typer.Option(help="Seconds to keep trying")] = 120) -> None:
+    """Block until the database accepts connections (used at container start)."""
+    from sqlalchemy import text
+
+    from stockbot.db import get_engine
+
+    s = get_settings()
+    _setup(s)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with get_engine(s.database_url).connect() as conn:
+                conn.execute(text("select 1"))
+            typer.echo("Database is reachable.")
+            return
+        except Exception as e:
+            if time.monotonic() > deadline:
+                typer.echo(f"Database not reachable after {timeout}s: {str(e).splitlines()[0]}", err=True)
+                raise typer.Exit(1)
+            log.info("waiting for database: %s", str(e).splitlines()[0])
+            time.sleep(2)
+
+
+def _cycle(s: Settings, first_run_days: int, score_limit: int, eval_limit: int) -> None:
     from stockbot.evaluation import run_evaluation
     from stockbot.ingest import latest_article_time
     from stockbot.scoring import run_scoring
 
-    s = get_settings()
-    _setup(s)
     now = utcnow()
     with session_scope(s.database_url) as session:
         latest = latest_article_time(session)
@@ -174,7 +231,10 @@ def run(
 
     with session_scope(s.database_url) as session:
         stats = run_scoring(session, _scorer(s), s.max_symbols_per_article, s.max_score_attempts, score_limit)
-    typer.echo(f"Score: {stats.scored} scored, {stats.failed} failed, {stats.skipped} skipped.")
+    typer.echo(
+        f"Score: {stats.scored} scored, {stats.failed} failed, {stats.skipped} skipped, "
+        f"{stats.busy} handled by another process."
+    )
 
     with session_scope(s.database_url) as session:
         n = run_evaluation(session, _prices(s), s.benchmark_symbol, eval_limit)
@@ -202,7 +262,9 @@ def stream(
             log.info("news %s [%s] %s", item.id, ",".join(item.symbols), item.headline[:100])
             if scorer and new:
                 article = session.get(Article, item.id)
-                score_article(session, article, scorer, s.max_symbols_per_article)
+                score_article(
+                    session, article, scorer, s.max_symbols_per_article, max_attempts=s.max_score_attempts
+                )
 
     source.stream(on_item, _symbols(symbols) or ["*"])
 

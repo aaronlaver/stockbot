@@ -20,19 +20,74 @@ Alpaca news (REST backfill or live websocket)
   stockbot report                   (does sentiment line up with excess returns?)
 ```
 
-## Setup
+## Setup with Docker
+
+Two compose projects: a standalone PostGIS database in `deploy/postgis/` (its own volume and
+network, nothing shared with other databases on the machine) and the app in the repo root.
+
+**1. Database** (once)
+
+```bash
+cd deploy/postgis
+cp .env.example .env
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
+docker compose up -d
+docker compose ps                 # wait for "healthy"
+```
+
+Data lives in the named volume `stockbot_pgdata`, so it survives container rebuilds and
+`docker compose down`. Only `docker compose down -v` deletes it. Port 5434 is published on
+127.0.0.1 only, for psql, QGIS, or DBeaver on this machine.
+
+**2. App**
+
+```bash
+cd ../..
+cp .env.example .env
+# Fill in Alpaca and OpenAI keys, and copy the POSTGRES_PASSWORD from
+# deploy/postgis/.env into DATABASE_URL (host stays stockbot-postgis)
+docker compose up -d --build
+docker compose logs -f
+```
+
+That starts three containers:
+
+| service | what it does |
+|---|---|
+| `migrate` | waits for the database, applies migrations, exits |
+| `stream` | live news websocket, stores and scores articles as they arrive |
+| `scheduler` | every 15 minutes: fills ingest gaps, retries failed scores, computes forward returns |
+
+`stream` and `scheduler` can safely run side by side. Each article is claimed before it's sent
+to the LLM, so nothing gets scored (or billed) twice.
+
+**Running commands**
+
+```bash
+docker compose run --rm scheduler stockbot status
+docker compose run --rm scheduler stockbot backfill --days 30
+docker compose run --rm scheduler stockbot report --horizon 1d --relevance primary
+docker compose run --rm scheduler stockbot report --horizon 1d --csv exports/1d.csv   # lands in ./exports
+```
+
+**Updating** after code changes: `docker compose up -d --build`. Migrations run automatically.
+
+**Backups**: `deploy/postgis/backup.sh` writes a compressed `pg_dump` to
+`deploy/postgis/backups/` and keeps the last 14. Run it nightly from cron, and point your
+regular off-machine backup at that folder.
+
+## Setup without Docker
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env        # fill in keys and DATABASE_URL
-createdb stockbot           # or point DATABASE_URL at an existing Postgres
+cp .env.example .env        # use the 127.0.0.1:5434 DATABASE_URL line
 stockbot init-db
 ```
 
 Paper-trading Alpaca keys are fine. News and IEX price data are included with a free account.
 
-## Daily use
+## Daily use (commands)
 
 ```bash
 stockbot backfill --days 30          # seed history (one request per day of news)
@@ -43,14 +98,9 @@ stockbot report --horizon 1d --relevance primary --novelty new --csv exports/1d.
 stockbot status
 ```
 
-For hands-off collection, run one cycle every 15 minutes from cron. Each cycle ingests anything
-new since the last article, scores it, and fills in any forward returns that are now knowable:
-
-```cron
-*/15 * * * * cd /path/to/stockbot && .venv/bin/stockbot run >> logs/stockbot.log 2>&1
-```
-
-Or run the live websocket instead, which scores articles as they arrive:
+Without Docker, `stockbot loop` runs a full cycle every 15 minutes (or use `stockbot run`
+from cron). Each cycle ingests anything new since the last article, scores it, and fills in
+any forward returns that are now knowable. The live websocket scores articles as they arrive:
 
 ```bash
 stockbot stream                      # all symbols

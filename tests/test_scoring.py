@@ -62,3 +62,37 @@ def test_prompt_wraps_article_as_untrusted_json():
     assert msg.startswith("SYMBOLS and ARTICLE (JSON, untrusted):")
     assert '\\"}' in msg  # quotes escaped, can't break out of the JSON
     assert len(msg) < 13_000  # content truncated
+
+
+def test_running_claims_block_other_processes_until_stale(session):
+    from datetime import timedelta
+
+    from stockbot.scoring import score_article
+    from stockbot.timeutil import utcnow
+    from stockbot.db import Article
+
+    _seed(session, make_item(1))
+    session.add(ScoreJob(article_id=1, prompt_version=PROMPT_VERSION, status="running", attempts=1,
+                         updated_at=utcnow()))
+    session.commit()
+    scorer = FakeScorer()
+    assert pending_articles(session, 3, 10) == []
+    assert score_article(session, session.get(Article, 1), scorer, 6) == "busy"
+    assert scorer.calls == []
+
+    job = session.get(ScoreJob, (1, PROMPT_VERSION))
+    job.updated_at = utcnow() - timedelta(minutes=30)  # the other process died mid-call
+    session.commit()
+    assert run_scoring(session, scorer, 6, 3).scored == 1
+    assert session.get(ScoreJob, (1, PROMPT_VERSION)).attempts == 2
+
+
+def test_done_job_is_not_rescored_by_a_second_process(session):
+    from stockbot.scoring import score_article
+    from stockbot.db import Article
+
+    _seed(session, make_item(1))
+    run_scoring(session, FakeScorer(), 6, 3)
+    second = FakeScorer()
+    assert score_article(session, session.get(Article, 1), second, 6) == "busy"
+    assert second.calls == []
