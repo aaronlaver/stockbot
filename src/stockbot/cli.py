@@ -49,10 +49,11 @@ def _news_source(s: Settings):
 
 
 def _scorer(s: Settings):
-    from stockbot.scoring import OpenAIScorer
+    from stockbot.scoring import make_scorer
 
-    s.require_openai()
-    return OpenAIScorer(s.openai_api_key, s.scorer_model)
+    scorer = make_scorer(s)
+    log.info("scoring with %s / %s", scorer.provider, scorer.model_name)
+    return scorer
 
 
 def _prices(s: Settings):

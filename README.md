@@ -127,8 +127,11 @@ stockbot stream --symbols AAPL,NVDA --no-score
 scraping or regex. Articles are upserted by Alpaca's ID, and later edits from Alpaca replace
 the stored copy. HTML is stripped to plain text.
 
-**Scoring** (`scoring/`). Uses OpenAI structured outputs against a Pydantic schema at
-temperature 0. No `eval`, no bracket repair. The article is passed as escaped JSON and the
+**Scoring** (`scoring/`). Works with Claude, OpenAI, or Mistral (`SCORER_PROVIDER` in `.env`,
+default Claude Haiku 5.5). Every provider uses its native structured-output mode against the
+same Pydantic schema, so the model can only return valid fields. No `eval`, no bracket
+repair. Article text is capped at `MAX_CONTENT_CHARS` (4,000 by default), which keeps the
+headline and lead paragraphs and cuts cost by more than half. The article is passed as escaped JSON and the
 system prompt tells the model to treat it as untrusted data. Per symbol it returns:
 
 | field | values |
@@ -192,8 +195,13 @@ and data that isn't ready yet.
 
 ## Costs and limits
 
-- Scoring with `gpt-4o-mini` runs roughly a few hundredths of a cent per article. A busy news
-  day across all tickers is around a thousand articles. Restrict with `--symbols` if needed.
+- Rough scoring cost at ~1,000 articles a day (December 2026 list prices): Claude Haiku 5.5
+  about $15/month, Mistral Small 4 about $20, GPT-5.4 nano about $30. Check the article count
+  in Bot health after a day for your real volume.
+- To switch providers, change `SCORER_PROVIDER` (and the matching key) and restart. Each score
+  records the model that made it, so data from different models stays separable.
+- To compare models fairly, bump `PROMPT_VERSION` when you switch, let both collect for a few
+  weeks, and compare with `stockbot report --prompt-version`.
 - Alpaca's free market data plan is rate limited. The client backs off on rate-limit errors,
   and the evaluator caches bars within a run.
 - IEX data covers a slice of total volume. Fine for measuring direction; switch

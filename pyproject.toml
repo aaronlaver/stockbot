@@ -10,6 +10,8 @@ requires-python = ">=3.11"
 dependencies = [
     "alpaca-py>=0.45,<0.46",
     "openai>=3.60,<4",
+    "anthropic>=2.20,<3",
+    "mistralai>=3.11,<4",
     "SQLAlchemy>=2.1,<2.2",
     "alembic>=1.20,<1.21",
     "pydantic>=2.13,<3",

@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"  # v2: article text capped at MAX_CONTENT_CHARS (default 4,000)
 
 Sentiment = Literal[-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]
 Relevance = Literal["primary", "secondary", "passing"]

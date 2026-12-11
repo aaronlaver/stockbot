@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from stockbot.db.models import Article, Score, ScoreJob
-from stockbot.scoring.openai_scorer import Scorer, reconcile
+from stockbot.scoring.prompt import Scorer, reconcile
 from stockbot.scoring.schema import PROMPT_VERSION, ArticleInput
 from stockbot.timeutil import ensure_utc, utcnow
 
