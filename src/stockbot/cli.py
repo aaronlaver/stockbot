@@ -296,36 +296,70 @@ def web(
     uvicorn.run(create_app(s), host=host, port=port, log_level=s.log_level.lower())
 
 
-def _agent_parts(s: Settings):
-    from stockbot.agent import ClaudeAgentLLM
-    from stockbot.broker import AlpacaBroker
+def _spy_day_pct(s: Settings, market) -> float | None:
+    if market is None:
+        return None
+    try:
+        snap = market.snapshots([s.benchmark_symbol]).get(s.benchmark_symbol)
+        return snap.price / snap.prev_close - 1 if snap and snap.prev_close else None
+    except Exception:
+        return None
 
-    if not s.anthropic_api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY must be set for the agent")
-    llm = ClaudeAgentLLM(s.anthropic_api_key, s.agent_model)
-    broker = (
-        AlpacaBroker(s.alpaca_api_key, s.alpaca_secret_key, paper=s.alpaca_paper)
-        if s.alpaca_api_key and s.alpaca_secret_key
-        else None
-    )
-    return llm, broker
+
+def _run_trade_job(session, s: Settings, p, market, now=None):
+    from stockbot.agent import RunResult, run_trade
+    from stockbot.agent.service import profile_broker, strategy_for
+
+    broker = profile_broker(p)
+    if broker is None:
+        return lambda: RunResult("skipped", f"No Alpaca keys for profile {p.id} ({p.alpaca_key_env}).")
+    return lambda: run_trade(session, s, p, broker, strategy_for(p, s), market, now)
+
+
+def _run_briefing_job(session, s: Settings, profiles, market):
+    from stockbot.agent import run_briefing
+    from stockbot.agent.service import briefing_llm, profile_broker
+
+    brokers = {p.id: b for p in profiles if (b := profile_broker(p)) is not None}
+    return lambda: run_briefing(session, s, profiles, brokers, briefing_llm(s), _spy_day_pct(s, market))
+
+
+@app.command("profiles")
+def list_profiles() -> None:
+    """Show configured profiles and whether each one is ready to trade."""
+    from stockbot.agent.service import all_profiles
+
+    s = get_settings()
+    for p in all_profiles(s):
+        state = "ACTIVE" if p.active else ("enabled, missing keys" if p.enabled else "off")
+        typer.echo(f"{p.id:<10} {p.name:<24} strategy={p.strategy:<7} {state:<22} trades at {p.trade_times}")
 
 
 @app.command("agent")
 def agent_once(
     kind: Annotated[str, typer.Argument(help="trade or briefing")] = "trade",
+    profile: Annotated[Optional[str], typer.Option(help="Profile id for a trade pass (default: first enabled)")] = None,
 ) -> None:
-    """Run one agent pass right now (outside the schedule). Trades only if the market is open."""
-    from stockbot.agent import execute
+    """Run one pass right now, outside the schedule. Trades only if the market is open."""
+    from stockbot.agent import ALL, execute, get_profile
+    from stockbot.agent.service import all_profiles, market_data
 
     if kind not in ("trade", "briefing"):
         raise typer.BadParameter("kind must be trade or briefing")
     s = get_settings()
     _setup(s, "agent")
-    llm, broker = _agent_parts(s)
+    profiles = all_profiles(s)
+    market = market_data(s)
+    slot = f"manual-{utcnow():%Y%m%d-%H%M%S}"
     with session_scope(s.database_url) as session:
-        run = execute(session, s, broker, llm, kind, f"manual-{utcnow():%Y%m%d-%H%M%S}")
-        typer.echo(f"{run.status}: {run.summary}  (cost ${run.cost_usd:.4f})")
+        if kind == "trade":
+            p = get_profile(profiles, profile)
+            run = execute(session, p.id, "trade", slot, p.model if p.strategy == "claude" else None,
+                          _run_trade_job(session, s, p, market))
+        else:
+            run = execute(session, ALL, "briefing", slot, s.agent_model,
+                          _run_briefing_job(session, s, [p for p in profiles if p.active], market))
+        typer.echo(f"[{run.profile}] {run.status}: {run.summary}  (cost ${run.cost_usd:.4f})")
         if kind == "briefing" and run.detail:
             typer.echo("\n" + run.detail.get("body", ""))
 
@@ -334,40 +368,72 @@ def agent_once(
 def agent_loop(
     check_every: Annotated[int, typer.Option(help="Seconds between schedule checks")] = 60,
 ) -> None:
-    """Run the agent on its schedule (AGENT_TRADE_TIMES, AGENT_BRIEFING_TIME), forever."""
+    """Run every active profile and the daily briefing on schedule, forever."""
     import signal
     import threading
 
     from stockbot.agent import done_slots, due_slots, execute
+    from stockbot.agent import earnings as earn
+    from stockbot.agent.service import all_profiles, market_data, profile_broker
     from stockbot.timeutil import NY
 
     s = get_settings()
     _setup(s, "agent")
-    if not s.agent_enabled:
-        log.info("AGENT_ENABLED is false; agent is idle")
-    llm, broker = _agent_parts(s)
+    market = market_data(s)
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    log.info("agent scheduled: trades at %s, briefing at %s (New York), model %s, budget $%.2f/month",
-             s.agent_trade_times, s.agent_briefing_time, s.agent_model, s.agent_monthly_budget_usd)
+
+    profiles = all_profiles(s)
+    for p in profiles:
+        state = "active" if p.active else ("enabled but missing Alpaca keys" if p.enabled else "off")
+        log.info("profile %s (%s, %s): %s, trades at %s", p.id, p.name, p.strategy, state, p.trade_times)
+    if not s.alphavantage_api_key:
+        log.warning("ALPHAVANTAGE_API_KEY not set: no earnings calendar, so earnings blackouts are off")
 
     trading_days: dict = {}
     while not stop.is_set():
         if s.agent_enabled:
             try:
+                profiles = all_profiles(s)  # picks up edits to profiles.toml without a restart
+                active = [p for p in profiles if p.active]
                 now = utcnow()
                 day = now.astimezone(NY).date()
                 if day not in trading_days:
                     trading_days.clear()
-                    trading_days[day] = broker.is_trading_day(day) if broker else day.weekday() < 5
+                    b = next((profile_broker(p) for p in active), None)
+                    trading_days[day] = b.is_trading_day(day) if b else day.weekday() < 5
                 with session_scope(s.database_url) as session:
-                    for kind, slot in due_slots(now, s, trading_days[day], done_slots(session, day)):
-                        execute(session, s, broker, llm, kind, slot)
+                    if trading_days[day]:
+                        earn.refresh_if_stale(session, s.alphavantage_api_key, now)
+                    by_id = {p.id: p for p in active}
+                    for pid, kind, slot in due_slots(now, active, s.agent_briefing_time, trading_days[day],
+                                                     done_slots(session, day)):
+                        if kind == "trade":
+                            p = by_id[pid]
+                            execute(session, pid, kind, slot, p.model if p.strategy == "claude" else None,
+                                    _run_trade_job(session, s, p, market))
+                        elif active:
+                            execute(session, pid, kind, slot, s.agent_model,
+                                    _run_briefing_job(session, s, active, market))
             except Exception:
                 log.exception("agent schedule check failed")
         stop.wait(check_every)
     log.info("agent stopped")
+
+
+@app.command("earnings")
+def earnings_refresh() -> None:
+    """Pull the earnings calendar from Alpha Vantage now."""
+    from stockbot.agent import earnings as earn
+
+    s = get_settings()
+    _setup(s)
+    if not s.alphavantage_api_key:
+        raise typer.BadParameter("set ALPHAVANTAGE_API_KEY in .env first")
+    with session_scope(s.database_url) as session:
+        n = earn.refresh(session, s.alphavantage_api_key)
+    typer.echo(f"Stored {n} upcoming earnings reports.")
 
 
 @app.command()

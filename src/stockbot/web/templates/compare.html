@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block style %}
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; margin-top: 8px; }
+  .legend span::before { content: ""; display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; background: var(--c); }
+  .periods a { padding: 3px 9px; border-radius: 6px; color: var(--muted); font-size: 12px; }
+  .periods a.on { background: var(--line); color: var(--ink); }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .beat { font-size: 12px; }
+{% endblock %}
+{% block content %}
+<section class="card" style="margin-bottom:14px">
+  <div style="display:flex;align-items:center;justify-content:space-between">
+    <h2 style="margin:0">Return by profile vs. {{ settings.benchmark_symbol }}</h2>
+    <div class="periods">
+      {% for per, label in [('1W','1 week'), ('1M','1 month'), ('3M','3 months'), ('1A','1 year'), ('all','All')] %}
+        <a href="/compare?period={{ per }}" class="{{ 'on' if period == per }}">{{ label }}</a>
+      {% endfor %}
+    </div>
+  </div>
+  {% if chart %}
+    <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" width="100%" style="margin-top:10px" role="img" aria-label="Percent return by profile">
+      <line x1="{{ chart.pad }}" x2="{{ chart.width - chart.pad }}" y1="{{ chart.zero_y }}" y2="{{ chart.zero_y }}" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="3 4"/>
+      <text x="2" y="{{ chart.zero_y + 4 }}">0%</text>
+      <text x="2" y="{{ chart.pad + 4 }}">{{ '%+.1f' | format(chart.hi * 100) }}%</text>
+      <text x="2" y="{{ chart.height - chart.pad + 4 }}">{{ '%+.1f' | format(chart.lo * 100) }}%</text>
+      {% for name, path in chart.paths.items() %}
+        <path d="{{ path }}" fill="none" stroke="{{ colors[name] }}" stroke-width="{{ 1.5 if 'buy and hold' in name else 2.2 }}"
+              {% if 'buy and hold' in name %}stroke-dasharray="5 4"{% endif %}/>
+      {% endfor %}
+    </svg>
+    <div class="legend">
+      {% for name in chart.paths %}<span style="--c: {{ colors[name] }}">{{ name }}</span>{% endfor %}
+      <span class="muted" style="margin-left:auto">{{ chart.start | local('%b %-d') }} to {{ chart.end | local('%b %-d') }}</span>
+    </div>
+  {% else %}
+    <div class="empty">Not enough history yet. Lines appear once at least one profile has a few days of account history.</div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Scoreboard</h2>
+  <div class="scroll"><table>
+    <tr><th>Profile</th><th>Strategy</th><th class="num">Value</th><th class="num">Today</th><th class="num">Period return</th>
+        <th class="num">vs {{ settings.benchmark_symbol }}</th><th class="num">Trades (30d)</th><th class="num">Blocked (30d)</th><th class="num">AI cost (month)</th><th>Status</th></tr>
+    {% for r in rows %}
+    <tr>
+      <td class="sym"><a href="/?p={{ r.profile.id }}">{{ r.profile.name }}</a></td>
+      <td class="muted">{{ r.profile.strategy }}</td>
+      <td class="num">{{ r.value | money }}</td>
+      <td class="num {{ r.day_pct | tone }}">{{ r.day_pct | pct }}</td>
+      <td class="num {{ r.total_pct | tone }}">{{ r.total_pct | pct }}</td>
+      <td class="num">
+        {% if r.total_pct is not none and spy_total is not none %}
+          {% set edge = r.total_pct - spy_total %}
+          <span class="pill {{ edge | tone }}">{{ edge | pct }}</span>
+        {% else %}-{% endif %}
+      </td>
+      <td class="num">{{ r.trades_30d }}</td>
+      <td class="num">{{ r.blocked_30d }}</td>
+      <td class="num">{{ r.ai_cost_month | money }}</td>
+      <td class="muted">
+        {% if r.error %}<span class="down">{{ r.error[:60] }}</span>
+        {% elif r.profile.enabled and r.profile.id in brokers %}active
+        {% elif r.profile.enabled %}needs Alpaca keys
+        {% else %}off{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {% if spy_total is not none %}
+    <tr><td class="sym">{{ settings.benchmark_symbol }} buy and hold</td><td class="muted">baseline</td><td class="num">-</td><td class="num">-</td>
+        <td class="num {{ spy_total | tone }}">{{ spy_total | pct }}</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="num">-</td><td class="muted">calculated</td></tr>
+    {% endif %}
+  </table></div>
+  <p class="muted" style="font-size:12px;margin:10px 0 0">Each profile trades its own paper account, so results never mix.
+    "Period return" starts at each account's first value in the selected window; "vs {{ settings.benchmark_symbol }}" is that minus what the same money in
+    {{ settings.benchmark_symbol }} would have done. A strategy has to beat that line to be worth running.</p>
+</section>
+{% endblock %}

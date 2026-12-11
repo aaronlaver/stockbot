@@ -17,6 +17,7 @@ x-app: &app
   restart: unless-stopped
   volumes:
     - ./exports:/app/exports
+    - ./profiles.toml:/app/profiles.toml:ro
   logging: &logging
     driver: json-file
     options:
@@ -69,7 +70,7 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # Claude agent: trading passes and the daily briefing on a schedule (paper account only)
+  # Every active profile's trading passes, plus the daily briefing (paper accounts only)
   agent:
     <<: *app
     command: ["stockbot", "agent-loop"]

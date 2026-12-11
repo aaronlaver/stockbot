@@ -1,19 +1,26 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select
 
-from stockbot.agent import execute, due_slots, budget_left
+from stockbot.agent import ALL, done_slots, due_slots, execute, load_profiles, run_briefing, run_trade
+from stockbot.agent import earnings as earn
+from stockbot.agent.market import Snap, compute_features
 from stockbot.agent.schema import Briefing, TradeIdea, TradePlan
+from stockbot.agent.strategies.claude import ClaudeStrategy
+from stockbot.agent.strategies.rules import RulesStrategy
+from stockbot.broker import Holding
 from stockbot.config import Settings
-from stockbot.db import AgentRun, Decision, LLMUsage
+from stockbot.db import Decision, EarningsDate, LLMUsage
 from stockbot.ingest import upsert_articles
 from stockbot.scoring import run_scoring
 from stockbot.timeutil import utcnow
 from stockbot.usage import TokenUsage
 
-from conftest import FakeBroker, FakeScorer, make_item, ny
+from conftest import FakeBroker, FakeMarket, FakeScorer, make_item, make_profile, ny
+
+S = Settings(database_url="sqlite://", alpaca_paper=True, agent_monthly_budget_usd=5.0)
 
 
 class FakeLLM:
@@ -41,107 +48,263 @@ def plan(*trades):
     return TradePlan(market_view="Mixed day.", trades=list(trades), no_trade_reason="" if trades else "Nothing material.")
 
 
-S = Settings(database_url="sqlite://", alpaca_paper=True, agent_monthly_budget_usd=5.0)
-
-
 @pytest.fixture
 def seeded(session):
     now = utcnow()
     upsert_articles(session, [
         make_item(1, symbols=("AMD",), created=now - timedelta(hours=1), headline="AMD wins cloud order"),
         make_item(2, symbols=("AAPL",), created=now - timedelta(hours=2), headline="Apple faces EU probe"),
+        make_item(3, symbols=("PENNY",), created=now - timedelta(hours=1), headline="Penny stock news"),
     ])
     session.commit()
     run_scoring(session, FakeScorer(sentiment=4), 6, 3)
     return session
 
 
-def test_trade_pass_places_and_blocks(seeded):
-    broker = FakeBroker()  # equity $1,005, cash $402.40
+def trade(session, profile, strategy, broker=None, market=None):
+    broker = broker or FakeBroker()
+    market = market or FakeMarket(prices={"PENNY": 3.0})
+    return broker, execute(session, profile.id, "trade", "2026-12-11 09:45", None,
+                           lambda: run_trade(session, S, profile, broker, strategy, market))
+
+
+# ---------------------------------------------------------------- Claude analyst (profile 2)
+
+
+def test_claude_profile_reads_raw_news_not_scores(seeded):
+    prof = make_profile("claude", "claude", stop_loss_pct=0.08, earnings_blackout_days=2)
     llm = FakeLLM(plan(
-        idea("AMD", amount=500, ids=(1,)),         # too big: cut to 10% of equity = $100.50
-        idea("TSLA", amount=20, ids=(99,)),         # not in the signals
-        idea("AAPL", "sell", 0, 0.5, ids=(2,)),     # sells half the AAPL position
-        idea("MSFT", "sell", 0, 1.0, ids=(1,)),     # not held, and article 1 isn't about MSFT
+        idea("AMD", amount=500, ids=(1,)),       # cut to 10% of $1,005
+        idea("PENNY", amount=10, ids=(3,)),      # $3 stock: not in the liquid candidate list
+        idea("AAPL", "sell", 0, 0.5, ids=(2,)),  # trims half the AAPL holding
     ))
-    run = execute(seeded, S, broker, llm, "trade", "2026-12-11 09:45")
-    assert run.status == "ok"
-    assert broker.placed[0][:3] == ("AMD", "buy", 100.5)
-    assert broker.placed[1][:2] == ("AAPL", "sell") and broker.placed[1][3] == 0.5
-    assert len(broker.placed) == 2
+    broker, run = trade(seeded, prof, ClaudeStrategy(llm))
+    assert run.status == "ok", run.summary
+    ctx = json.loads(llm.prompts[0].split("\n", 1)[1])
+    assert [c["symbol"] for c in ctx["candidates"]] == ["AMD"]  # PENNY filtered, AAPL is a holding
+    amd = ctx["candidates"][0]
+    assert amd["news"][0]["headline"] == "AMD wins cloud order"
+    assert "sentiment" not in json.dumps(ctx)  # no scores shown to profile 2
+    assert set(amd["price_action"]) >= {"today_pct", "5d_vs_spy_pct", "volume_vs_normal", "pct_above_50d_avg"}
+    assert ctx["market"]["trend"].startswith(("uptrend", "downtrend"))
+    assert ctx["limits"]["automatic_stop_loss_pct"] == 8
 
+    # Ford sits at -8% in the fake account, so the code-enforced stop-loss sells it first
+    assert [(p[0], p[1]) for p in broker.placed] == [("F", "sell"), ("AMD", "buy"), ("AAPL", "sell")]
+    assert broker.placed[1][2] == 100.5
     ds = {d.symbol: d for d in seeded.scalars(select(Decision))}
-    assert ds["AMD"].status == "submitted" and "reduced to $100.50" in ds["AMD"].reason
-    assert ds["AMD"].article.headline == "AMD wins cloud order" and ds["AMD"].score.sentiment == 4
-    assert ds["AMD"].client_order_id.startswith("sb-")
-    assert ds["TSLA"].status == "rejected" and "no supporting article" in ds["TSLA"].reason
-    assert ds["MSFT"].status == "rejected"
-    assert "Placed: buy AMD $100.50; sell AAPL 0.5 shares." in run.summary
-
+    assert ds["PENNY"].status == "rejected" and "liquid candidates" in ds["PENNY"].reason
+    assert ds["AMD"].profile == "claude" and ds["AMD"].ref_price == 100.0 and ds["AMD"].ref_spy_price == 100.0
+    assert ds["AMD"].article.headline == "AMD wins cloud order"
     usage = seeded.scalars(select(LLMUsage).where(LLMUsage.purpose == "agent")).one()
-    assert usage.cost_usd == pytest.approx((8000 * 2 + 600 * 10) / 1e6)
-    assert "AMD wins cloud order" in llm.prompts[0] and '"long_only": true' in llm.prompts[0]
+    assert usage.profile == "claude"
 
 
-def test_same_day_reversal_and_caps(seeded):
-    broker = FakeBroker()
-    s = S.model_copy(update={"risk_max_trades_per_run": 1})
-    execute(seeded, s, broker, FakeLLM(plan(idea("AMD", amount=10), idea("AMD", amount=10))), "trade", "a")
-    assert len(broker.placed) == 1
-    blocked = seeded.scalars(select(Decision).where(Decision.status == "rejected")).one()
-    assert "1 trades per run" in blocked.reason
-    # Selling AMD later the same day is blocked as churn (pretend we now hold it)
-    from stockbot.broker import Holding
-    broker._holdings.append(Holding("AMD", 0.1, 100, 100, 10, 10, 0, 0, 0))
-    execute(seeded, S, broker, FakeLLM(plan(idea("AMD", "sell", 0, 1.0))), "trade", "b")
-    assert len(broker.placed) == 1
+def test_earnings_blackout_blocks_buy(seeded):
+    today = utcnow().astimezone(ny(2026, 1, 1, 0, 0).tzinfo).date()
+    d = today + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    seeded.add(EarningsDate(symbol="AMD", report_date=d, time_of_day="post-market"))
+    seeded.commit()
+    prof = make_profile("claude", "claude", earnings_blackout_days=2)
+    llm = FakeLLM(plan(idea("AMD", amount=20, ids=(1,))))
+    broker, _ = trade(seeded, prof, ClaudeStrategy(llm))
+    assert broker.placed == []
+    assert "reports earnings in 1 trading day" in seeded.scalars(select(Decision)).one().reason
+    assert '"next_earnings": {"date"' in llm.prompts[0]
 
 
-def test_guards_skip_without_calling_claude(seeded):
+def test_report_card_scores_past_calls(seeded):
+    seeded.add(Decision(profile="claude", symbol="AMD", side="buy", notional=20, status="submitted",
+                        reason="earlier buy", ref_price=80.0, ref_spy_price=100.0,
+                        created_at=utcnow() - timedelta(days=5)))
+    seeded.commit()
+    llm = FakeLLM(plan())
+    trade(seeded, make_profile("claude", "claude"), ClaudeStrategy(llm))
+    card = json.loads(llm.prompts[0].split("\n", 1)[1])["report_card"]
+    assert card["summary"]["decisions_scored"] == 1 and card["summary"]["good_call_rate_pct"] == 100
+    assert card["recent"][0]["verdict"] == "good call"  # +25% vs SPY flat
+
+
+def test_budget_and_paper_guards(seeded):
     llm = FakeLLM(plan(idea("AMD")))
-    assert execute(seeded, S.model_copy(update={"alpaca_paper": False}), FakeBroker(), llm, "trade", "live").status == "skipped"
-    assert execute(seeded, S, FakeBroker(market_open=False), llm, "trade", "closed").summary == "Market is closed."
-    assert execute(seeded, S.model_copy(update={"agent_monthly_budget_usd": 0}), FakeBroker(), llm, "trade", "broke").status == "skipped"
+    _, run = trade(seeded, make_profile("claude", "claude", monthly_budget_usd=0), ClaudeStrategy(llm))
+    assert run.status == "skipped" and "monthly budget" in run.summary
+    live = FakeBroker()
+    live.paper = False
+    _, run = trade(seeded, make_profile("c2", "claude"), ClaudeStrategy(llm), broker=live)
+    assert run.status == "skipped" and "paper" in run.summary
+    _, run = trade(seeded, make_profile("c3", "claude"), ClaudeStrategy(llm), broker=FakeBroker(market_open=False))
+    assert run.summary == "Market is closed."
     assert llm.prompts == []
 
 
-def test_failed_call_is_logged_and_billed(seeded):
-    run = execute(seeded, S, FakeBroker(), FakeLLM(fail=True), "trade", "x")
+def test_failed_llm_call_is_billed(seeded):
+    _, run = trade(seeded, make_profile("claude", "claude"), ClaudeStrategy(FakeLLM(fail=True)))
     assert run.status == "error" and "overloaded" in run.summary
     assert run.cost_usd == pytest.approx(1000 * 2 / 1e6)
-    assert budget_left(seeded, S) == pytest.approx(5.0 - 0.002)
 
 
-def test_slot_runs_once(seeded):
-    llm = FakeLLM(plan())
-    assert execute(seeded, S, FakeBroker(), llm, "trade", "2026-12-11 09:45").status == "ok"
-    assert execute(seeded, S, FakeBroker(), llm, "trade", "2026-12-11 09:45") is None
-    assert len(llm.prompts) == 1
+# ---------------------------------------------------------------- exits and rules (profile 1)
 
 
-def test_schedule():
-    s = Settings(agent_trade_times="09:45,12:30", agent_briefing_time="16:20")
-    assert due_slots(ny(2026, 12, 11, 9, 50), s, True, set()) == [("trade", "2026-12-11 09:45")]
-    assert due_slots(ny(2026, 12, 11, 9, 50), s, True, {("trade", "2026-12-11 09:45")}) == []
-    assert due_slots(ny(2026, 12, 11, 10, 30), s, True, set()) == []  # past the 30 min grace
-    assert due_slots(ny(2026, 12, 11, 21, 0), s, True, set()) == [("briefing", "2026-12-11 16:20")]
-    assert due_slots(ny(2026, 12, 12, 9, 50), s, False, set()) == []  # weekend / holiday
+def test_stop_loss_and_time_stop_run_without_the_strategy(seeded):
+    broker = FakeBroker(holdings=[
+        Holding("F", 10, 11.0, 9.9, 99.0, 110.0, -11.0, -0.10, -0.01),    # -10%: stop-loss
+        Holding("COST", 0.1, 900, 905, 90.5, 90.0, 0.5, 0.005, 0.0),      # held 30 days: time stop
+        Holding("NVDA", 1, 100, 101, 101, 100, 1, 0.01, 0.0),             # fine
+    ])
+    seeded.add(Decision(profile="rules", symbol="COST", side="buy", status="submitted", reason="old",
+                        created_at=utcnow() - timedelta(days=30)))
+    seeded.commit()
+    prof = make_profile("rules", "rules", stop_loss_pct=0.08, max_hold_days=20, max_trades_per_run=0)
+    trade(seeded, prof, RulesStrategy(), broker=broker)
+    assert {(p[0], p[1]) for p in broker.placed} == {("F", "sell"), ("COST", "sell")}
+    reasons = {d.symbol: d.reason for d in seeded.scalars(select(Decision).where(Decision.status == "submitted",
+                                                                                   Decision.side == "sell"))}
+    assert reasons["F"].startswith("Exit: stop-loss") and reasons["COST"].startswith("Exit: held")
 
 
-def test_briefing_and_dashboard(db_url, seeded):
-    from fastapi.testclient import TestClient
-    from stockbot.web.app import create_app
+def test_rules_profile_trades_on_scores(seeded):
+    broker = FakeBroker()
+    prof = make_profile("rules", "rules", options={"buy_pct": 0.05})
+    _, run = trade(seeded, prof, RulesStrategy(), broker=broker)
+    bought = {p[0]: p[2] for p in broker.placed}
+    assert bought["AMD"] == 50.25  # 5% of $1,005
+    assert "PENNY" in bought  # the rules profile has no liquidity filter, by design
+    assert all(d.profile == "rules" for d in seeded.scalars(select(Decision)))
+    # Next pass only looks at news newer than this pass
+    broker2 = FakeBroker()
+    seeded.query(Decision).delete()
+    execute(seeded, "rules", "trade", "2026-12-11 12:30", None,
+            lambda: run_trade(seeded, S, prof, broker2, RulesStrategy(), FakeMarket()))
+    assert broker2.placed == []
 
-    llm = FakeLLM(Briefing(headline="Quiet day, small gain", body="Your account rose $10.\nThe bot bought AMD."))
-    run = execute(seeded, S, FakeBroker(), llm, "briefing", "2026-12-11 16:20")
-    assert run.status == "ok" and run.detail["headline"] == "Quiet day, small gain"
-    assert '"change_today_usd": 10.0' in llm.prompts[0]
 
-    execute(seeded, S, FakeBroker(), FakeLLM(plan(idea("AMD", amount=25))), "trade", "2026-12-11 09:45")
-    page = TestClient(create_app(Settings(database_url=db_url), broker=FakeBroker())).get("/").text
-    for text in ("Quiet day, small gain", "The bot bought AMD.", "Agent decisions", "Placed", "AMD wins cloud order",
-                 "Agent spend this month", "of $5.00"):
-        assert text in page, text
+def test_profiles_are_tracked_separately(seeded):
+    a, b = FakeBroker(), FakeBroker()
+    execute(seeded, "rules", "trade", "2026-12-11 09:45", None,
+            lambda: run_trade(seeded, S, make_profile("rules", "rules"), a, RulesStrategy(), FakeMarket()))
+    execute(seeded, "claude", "trade", "2026-12-11 09:45", None,
+            lambda: run_trade(seeded, S, make_profile("claude", "claude"), b,
+                              ClaudeStrategy(FakeLLM(plan(idea("AMD", amount=20)))), FakeMarket()))
+    by_profile = {}
+    for d in seeded.scalars(select(Decision).where(Decision.symbol == "AMD")):
+        by_profile.setdefault(d.profile, []).append(d)
+    assert set(by_profile) == {"rules", "claude"}  # same stock, each profile's own decision
+    assert a.placed and b.placed and a.placed[0][4] != b.placed[0][4]
+    assert a.placed[0][4].startswith("sb-rules-") and b.placed[0][4].startswith("sb-claude-")
+
+
+# ---------------------------------------------------------------- schedule, briefing, profiles file
+
+
+def test_schedule_and_slots():
+    profs = [make_profile("claude", "claude", trade_times="09:45,12:30"), make_profile("rules", "rules", trade_times="09:45")]
+    due = due_slots(ny(2026, 12, 11, 9, 50), profs, "16:20", True, set())
+    assert due == [("claude", "trade", "2026-12-11 09:45"), ("rules", "trade", "2026-12-11 09:45")]
+    assert due_slots(ny(2026, 12, 11, 10, 30), profs, "16:20", True, set()) == []
+    assert due_slots(ny(2026, 12, 11, 21, 0), profs, "16:20", True, set()) == [(ALL, "briefing", "2026-12-11 16:20")]
+    assert due_slots(ny(2026, 12, 12, 9, 50), profs, "16:20", False, set()) == []
+
+
+def test_slot_claim_is_per_profile(session):
+    from stockbot.agent import RunResult
+    calls = []
+    job = lambda: calls.append(1) or RunResult("ok", "done")
+    assert execute(session, "claude", "trade", "2026-12-11 09:45", None, job).status == "ok"
+    assert execute(session, "claude", "trade", "2026-12-11 09:45", None, job) is None
+    assert execute(session, "rules", "trade", "2026-12-11 09:45", None, job).status == "ok"
+    assert len(calls) == 2
+    assert done_slots(session, date(2026, 12, 11)) == {("claude", "trade", "2026-12-11 09:45"),
+                                                       ("rules", "trade", "2026-12-11 09:45")}
+
+
+def test_briefing_covers_every_profile(seeded):
+    profs = [make_profile("claude", "claude", name="Claude analyst"), make_profile("rules", "rules", name="Rules")]
+    llm = FakeLLM(Briefing(headline="Both bots flat", body="Nothing much happened."))
+    r = run_briefing(seeded, S, profs, {"claude": FakeBroker(), "rules": FakeBroker()}, llm, 0.004)
+    assert r.status == "ok" and r.detail["headline"] == "Both bots flat"
+    payload = json.loads(llm.prompts[0].split("\n", 1)[1])
+    assert [p["name"] for p in payload["portfolios"]] == ["Claude analyst", "Rules"]
+    assert payload["spy_today_pct"] == 0.4
+
+
+def test_profiles_toml(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "profiles.toml"
+    dst = tmp_path / "profiles.toml"
+    shutil.copy(src, dst)
+    monkeypatch.setenv("ALPACA_API_KEY", "k")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "s")
+    monkeypatch.delenv("RULES_ALPACA_API_KEY", raising=False)
+    profs = {p.id: p for p in load_profiles(Settings(profiles_file=str(dst)))}
+    assert set(profs) == {"claude", "rules", "expert"}
+    assert profs["claude"].active and not profs["rules"].active and not profs["expert"].enabled
+    assert profs["claude"].stop_loss_pct == 0.08 and profs["rules"].options["buy_threshold"] == 4
+    # No file: one Claude profile on the main keys
+    only = load_profiles(Settings(profiles_file=str(tmp_path / "missing.toml")))
+    assert [p.id for p in only] == ["claude"]
+
+
+# ---------------------------------------------------------------- earnings + market features
+
+
+CSV = """symbol,name,reportDate,fiscalDateEnding,estimate,currency,timeOfTheDay
+AMD,Advanced Micro Devices,2027-01-28,2026-12-31,1.02,USD,post-market
+AAPL,Apple,2027-01-29,2026-12-31,,USD,
+AAPL,Apple,2027-01-29,2026-12-31,,USD,
+"""
+
+
+def test_earnings_calendar(session):
+    assert earn.refresh(session, "k", text=CSV) == 2
+    up = earn.upcoming(session, ["AMD", "AAPL", "MSFT"], now=ny(2027, 1, 26, 10, 0))
+    assert up["AMD"] == {"date": "2027-01-28", "time": "post-market", "trading_days_away": 2}
+    assert up["AAPL"]["time"] == "unknown" and "MSFT" not in up
+    with pytest.raises(RuntimeError, match="Alpha Vantage error"):
+        earn.parse('{"Information": "rate limit"}')
+    assert earn.refresh_if_stale(session, "", ny(2027, 1, 26, 10, 0)) is False
+
+
+def test_price_features():
+    m = FakeMarket(trend={"UP": 0.01, "SPY": 0.0})
+    bars = m.daily(["UP", "SPY"])
+    snap = m.snapshots(["UP", "SPY"])
+    f = compute_features("UP", snap["UP"], bars["UP"], snap["SPY"], bars["SPY"], ny(2026, 12, 11, 16, 0))
+    assert f.ret_5d == pytest.approx(1.01 ** 5 - 1, rel=1e-6)
+    assert f.vs_spy_5d == pytest.approx(f.ret_5d)
+    assert f.pct_vs_50dma > 0.2  # steady 1%/day climb sits well above its 50-day average
+    assert f.rel_volume == pytest.approx(0.6)  # 60% of normal volume by the close
+    assert f.avg_dollar_volume_20d > 0
+
+
+def test_openai_agent_llm_request_shape():
+    import httpx2
+    from openai import OpenAI
+    from stockbot.agent import OpenAIAgentLLM
+
+    sink = {}
+
+    def handler(request):
+        sink.update(json.loads(request.content))
+        body = {"market_view": "Calm.", "trades": [], "no_trade_reason": "Nothing material."}
+        return httpx2.Response(200, json={
+            "id": "r", "object": "response", "created_at": 1, "status": "completed", "model": "gpt-5.4-mini",
+            "output": [{"type": "message", "id": "m", "status": "completed", "role": "assistant",
+                        "content": [{"type": "output_text", "text": json.dumps(body), "annotations": []}]}],
+            "parallel_tool_calls": True, "tool_choice": "auto", "tools": [], "top_p": 1,
+            "usage": {"input_tokens": 500, "output_tokens": 20, "total_tokens": 520,
+                      "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}},
+            "text": {"format": {"type": "json_schema", "name": "TradePlan", "schema": {}, "strict": True}}})
+
+    llm = OpenAIAgentLLM("k", "gpt-5.4-mini")
+    llm._client = OpenAI(api_key="k", http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+    out, usage = llm.structured("sys", "ctx", TradePlan)
+    assert out.no_trade_reason == "Nothing material." and usage == TokenUsage(500, 20)
+    assert sink["instructions"] == "sys" and sink["text"]["format"]["strict"] is True
 
 
 def test_claude_agent_llm_request_shape():
@@ -164,3 +327,31 @@ def test_claude_agent_llm_request_shape():
     out, usage = llm.structured("sys", "ctx", TradePlan)
     assert out.no_trade_reason == "Nothing material." and usage == TokenUsage(5000, 80)
     assert sink["model"] == "claude-sonnet-5-5" and sink["system"] == "sys"
+
+
+# ---------------------------------------------------------------- dashboard
+
+
+def test_dashboard_profiles_and_compare(db_url, seeded):
+    from fastapi.testclient import TestClient
+    from stockbot.web.app import create_app
+
+    profs = [make_profile("claude", "claude", name="Claude analyst"), make_profile("rules", "rules", name="Rules (inherited)"),
+             make_profile("expert", "custom", name="Expert", enabled=False)]
+    brokers = {"claude": FakeBroker(), "rules": FakeBroker()}
+    execute(seeded, ALL, "briefing", "2026-12-11 16:20", None,
+            lambda: run_briefing(seeded, S, profs[:2], brokers, FakeLLM(Briefing(headline="Quiet day", body="Line one.")), 0.0))
+    execute(seeded, "rules", "trade", "2026-12-11 09:45", None,
+            lambda: run_trade(seeded, S, profs[1], brokers["rules"], RulesStrategy(), FakeMarket()))
+    app = create_app(Settings(database_url=db_url), brokers=brokers, profiles=profs, market=FakeMarket())
+    c = TestClient(app)
+
+    page = c.get("/?p=rules").text
+    assert "Rules (inherited) decisions" in page and "Quiet day" in page and "Rule: news scored +4" in page
+    claude_page = c.get("/?p=claude").text
+    assert "Rule: news scored" not in claude_page  # rules decisions don't leak into the Claude view
+    assert "Expert" in claude_page and "(off)" in claude_page
+
+    cmp = c.get("/compare").text
+    assert "Scoreboard" in cmp and "SPY buy and hold" in cmp and "Claude analyst" in cmp and "Rules (inherited)" in cmp
+    assert "<path" in cmp

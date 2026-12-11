@@ -122,6 +122,8 @@ from stockbot.broker import AccountSummary, EquityPoint, Holding, MarketClock, O
 
 
 class FakeBroker:
+    paper = True
+
     def __init__(self, holdings=None, orders=None, fail=False, market_open=True):
         self.market_open = market_open
         self.placed = []
@@ -181,3 +183,44 @@ def make_order(symbol, side, client_id, filled=True):
         filled_qty=1 if filled else 0, filled_avg_price=100.0 if filled else None,
         status="filled" if filled else "new", order_type="market", submitted_at=t, filled_at=t if filled else None,
     )
+
+
+from stockbot.agent.market import Bar, Snap
+from stockbot.agent.profiles import Profile
+
+
+class FakeMarket:
+    """Every symbol trades at $100 with 1M shares/day, except overrides."""
+
+    def __init__(self, prices=None, volumes=None, trend=None):
+        self.prices = prices or {}
+        self.volumes = volumes or {}
+        self.trend = trend or {}  # daily drift per symbol
+
+    def snapshots(self, symbols):
+        out = {}
+        for s in symbols:
+            px = self.prices.get(s, 100.0)
+            out[s] = Snap(px, px / 1.01, self.volumes.get(s, 1_000_000) * 0.6)
+        return out
+
+    def daily(self, symbols, days=90):
+        from datetime import date, timedelta
+        out = {}
+        for s in symbols:
+            px, drift = self.prices.get(s, 100.0), self.trend.get(s, 0.0)
+            bars, d = [], date(2026, 12, 10)
+            for i in range(80):
+                while d.weekday() >= 5:
+                    d -= timedelta(days=1)
+                bars.append(Bar(d, px / (1 + drift) ** (i + 1), self.volumes.get(s, 1_000_000)))
+                d -= timedelta(days=1)
+            out[s] = list(reversed(bars))
+        return out
+
+
+def make_profile(pid="claude", strategy="claude", **kw):
+    base = dict(id=pid, name=pid.title(), strategy=strategy, enabled=True,
+                alpaca_key_env="X_KEY", alpaca_secret_env="X_SECRET")
+    base.update(kw)
+    return Profile(**base)

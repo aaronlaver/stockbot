@@ -42,7 +42,8 @@ def cost_usd(model: str, usage: TokenUsage) -> float:
     return (usage.input_tokens * price[0] + usage.output_tokens * price[1]) / 1_000_000
 
 
-def record(session: Session, purpose: str, provider: str, model: str, usage: TokenUsage | None) -> float:
+def record(session: Session, purpose: str, provider: str, model: str, usage: TokenUsage | None,
+           profile: str | None = None) -> float:
     """Add one row to llm_usage (caller commits). Returns the cost."""
     from stockbot.db.models import LLMUsage
 
@@ -51,7 +52,7 @@ def record(session: Session, purpose: str, provider: str, model: str, usage: Tok
     cost = cost_usd(model, usage)
     session.execute(
         insert(LLMUsage).values(
-            ts=utcnow(), purpose=purpose, provider=provider, model=model,
+            ts=utcnow(), purpose=purpose, profile=profile, provider=provider, model=model,
             input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, cost_usd=cost,
         )
     )
@@ -75,3 +76,15 @@ def spend_this_month(session: Session, purposes: tuple[str, ...] | None = None, 
     if purposes:
         stmt = stmt.where(LLMUsage.purpose.in_(purposes))
     return {p: float(c) for p, c in session.execute(stmt)}
+
+
+def spend_this_month_for(session: Session, profile: str | None = None, purposes: tuple[str, ...] | None = None,
+                         now: datetime | None = None) -> float:
+    from stockbot.db.models import LLMUsage
+
+    stmt = select(func.coalesce(func.sum(LLMUsage.cost_usd), 0.0)).where(LLMUsage.ts >= month_start(now))
+    if profile is not None:
+        stmt = stmt.where(LLMUsage.profile == profile)
+    if purposes:
+        stmt = stmt.where(LLMUsage.purpose.in_(purposes))
+    return float(session.scalar(stmt) or 0.0)

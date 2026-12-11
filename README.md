@@ -36,7 +36,7 @@ docker compose logs -f
 | service | what it does |
 |---|---|
 | `postgis` | PostGIS 17, data in `/home/geoace/pg_data`, port 5434 on localhost only |
-| `agent` | Claude trading passes and the daily briefing, on a schedule |
+| `agent` | every active profile's trading passes, plus the daily briefing |
 | `web` | dashboard at http://localhost:8050 |
 | `migrate` | waits for the database to be healthy, applies migrations, exits |
 | `stream` | live news websocket, stores and scores articles as they arrive |
@@ -64,41 +64,56 @@ docker compose run --rm scheduler stockbot report --horizon 1d --csv exports/1d.
 **Backups**: `scripts/backup.sh` writes a compressed `pg_dump` to `backups/` and keeps the
 last 14. Run it nightly from cron, and point your off-machine backup at that folder.
 
-## Agent
+## Profiles: strategies side by side
 
-A Claude agent (`agent` container, Sonnet 5.5 by default) does two jobs on trading days:
+Up to three strategies run at once, each on **its own Alpaca paper account**, so cash,
+positions, and results never mix, even when two profiles hold the same stock. Alpaca allows
+3 paper accounts per login. Start each with the same balance (for example $200).
 
-- **Trading passes** at 9:45 AM, 12:30 PM, and 3:30 PM ET. It sees your account, holdings,
-  the last day's strong news signals, its own recent decisions, and the signals' track record
-  so far, then returns a trade plan. Each trade must cite the articles behind it.
-- **Daily briefing** at 4:20 PM ET: a short plain-English note on how the account did and why.
+Profiles are defined in `profiles.toml` (schedule, limits, model, budget, options). Keys go in
+`.env` under the names each profile lists. A profile trades only when it's `enabled = true`
+**and** its keys are set. Edits to `profiles.toml` are picked up within a minute.
 
-**Code enforces the limits, not the model.** Every proposed trade goes through `agent/risk.py`:
-
-- Paper account only (live accounts are refused).
-- Market must be open.
-- Long only, and sells only shares you hold.
-- Each trade has to cite a real article about that stock.
-- Size limits per order (10% of the account) and per stock (20%), and a 5% cash reserve.
-- At most 3 trades per run and 6 per day.
-- No buying back something sold the same day, or selling something bought the same day.
-
-Oversized buys get cut down; everything else gets blocked with a reason. Every decision,
-placed or blocked, shows on the dashboard with its reasoning and source article.
-
-**Spend.** Every LLM call is logged with its token count and cost. The agent stops for the
-month when agent plus briefing spend hits `AGENT_MONTHLY_BUDGET_USD` ($5 default). The
-dashboard shows agent spend against the budget, plus scoring spend and the total.
-
-**Running it by hand** (outside the schedule):
+| Profile | Strategy | How it decides |
+|---|---|---|
+| `claude` (on) | Claude analyst | Reads the raw news itself (no sentiment scores), plus price confirmation (today, 5-day and 20-day moves vs SPY, volume vs normal, distance from the 50-day average, volatility), market mood, upcoming earnings, its positions and why it bought them, and a report card of its own past calls vs SPY. Looks for news-driven drift that price and volume confirm. |
+| `rules` (off) | Inherited rules | Buys on news scored +4 or +5, sells holdings on -4 or -5. No AI decisions. |
+| `expert` (off) | Custom | Empty slot in `agent/strategies/custom.py` for an expert's decision rules. |
 
 ```bash
-docker compose run --rm agent stockbot agent trade      # one trading pass (market must be open)
-docker compose run --rm agent stockbot agent briefing   # write a briefing now
+docker compose run --rm agent stockbot profiles                   # who's active
+docker compose run --rm agent stockbot agent trade --profile claude  # one pass now (market must be open)
+docker compose run --rm agent stockbot agent briefing             # write the daily briefing now
+docker compose run --rm agent stockbot earnings                   # refresh the earnings calendar now
 ```
 
-Tip: Alpaca paper accounts start with $100,000 by default. To mirror a small real account,
-reset the paper account in the Alpaca dashboard with a starting balance like $200.
+**Every trading pass, for every profile:**
+
+1. Guards: paper account only (profile accounts always use Alpaca's paper endpoint), market open.
+2. Code-enforced exits, per profile: stop-loss (8% for Claude) and maximum hold (20 trading days).
+3. The strategy proposes trades.
+4. `agent/risk.py` applies the profile's hard limits:
+   - Long only. Every trade must cite a real article about that stock.
+   - Size caps per order (10%) and per stock (20%), and a 5% cash reserve.
+   - Trade caps per run and per day.
+   - No same-day reversals.
+   - Buys must be in the liquid candidate list (Claude profile).
+   - No buys within 2 trading days of an earnings report.
+5. Orders are placed, and every decision, placed or blocked, is recorded with its reason, its
+   source article, and the stock and SPY prices at that moment (for the report card).
+
+**Earnings calendar.** With `ALPHAVANTAGE_API_KEY` set, upcoming report dates are pulled from
+Alpha Vantage once a day (one call, free tier). Without it, earnings blackouts are off.
+
+**Daily briefing** at 4:20 PM ET covers every active profile against SPY in plain English.
+
+**Spend.** Every LLM call is logged with its profile, tokens, and cost. Each Claude-driven
+profile has its own monthly budget in `profiles.toml`, and `AGENT_MONTHLY_BUDGET_USD` caps all
+agent and briefing spend together. Scoring is tracked separately. The dashboard shows all three.
+
+**Compare page** (`/compare`) charts each profile's return against SPY buy-and-hold on the same
+axes, with a scoreboard: value, today, period return, edge over SPY, trades, blocked trades, and
+AI cost. A strategy has to beat the SPY line to be worth running.
 
 ## Dashboard
 

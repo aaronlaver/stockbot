@@ -19,7 +19,7 @@ from stockbot.broker import (
     OrderRow,
 )
 from stockbot.db.models import AgentRun, Article, Decision, ForwardReturn, Score, ScoreJob
-from stockbot.timeutil import ensure_utc, utcnow
+from stockbot.timeutil import UTC as UTC_, ensure_utc, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +77,7 @@ class Dashboard:
     last_trade_run: AgentRun | None = None
     decisions: list[Decision] = field(default_factory=list)
     spend: dict[str, float] = field(default_factory=dict)
+    profile_spend: float = 0.0
 
     @property
     def total_unrealized(self) -> float:
@@ -177,12 +178,13 @@ def health(session: Session, clock: MarketClock | None, now: datetime) -> Health
     return h
 
 
-def build_dashboard(session: Session, broker: Broker | None, now: datetime | None = None) -> Dashboard:
+def build_dashboard(session: Session, broker: Broker | None, now: datetime | None = None,
+                    profile_id: str = "claude") -> Dashboard:
     now = now or utcnow()
     d = Dashboard(generated_at=now)
 
     if broker is None:
-        d.broker_error = "Alpaca keys aren't set, so account, holdings, and orders are hidden."
+        d.broker_error = "This profile has no Alpaca keys yet, so account, holdings, and orders are hidden."
     else:
         try:
             d.account = broker.account()
@@ -223,12 +225,17 @@ def build_dashboard(session: Session, broker: Broker | None, now: datetime | Non
     ))
     d.briefing, d.older_briefings = (briefings[0], briefings[1:]) if briefings else (None, [])
     d.last_trade_run = session.scalars(
-        select(AgentRun).where(AgentRun.kind == "trade").order_by(AgentRun.started_at.desc()).limit(1)
+        select(AgentRun).where(AgentRun.kind == "trade", AgentRun.profile == profile_id)
+        .order_by(AgentRun.started_at.desc()).limit(1)
     ).first()
     d.decisions = list(session.scalars(
-        select(Decision).where(Decision.created_at >= now - timedelta(days=7)).order_by(Decision.created_at.desc()).limit(30)
+        select(Decision).where(Decision.profile == profile_id, Decision.created_at >= now - timedelta(days=7))
+        .order_by(Decision.created_at.desc()).limit(30)
     ))
     d.spend = spend_this_month(session, now=now)
+    from stockbot.usage import spend_this_month_for
+
+    d.profile_spend = spend_this_month_for(session, profile_id, ("agent",), now)
     return d
 
 
@@ -282,3 +289,87 @@ def load_logs(session: Session, level: str = "info", service: str = "", q: str =
     rows = list(session.scalars(stmt.order_by(LogEvent.ts.desc(), LogEvent.id.desc()).limit(limit)))
     services = sorted(session.scalars(select(LogEvent.service).distinct()))
     return LogPage(rows, services, level, service, q, limit, errors_last_24h(session))
+
+
+# ---------------------------------------------------------------- comparison
+
+
+@dataclass
+class CompareRow:
+    profile: object
+    value: float | None = None
+    day_pct: float | None = None
+    total_pct: float | None = None  # since the first point in the history window
+    trades_30d: int = 0
+    blocked_30d: int = 0
+    ai_cost_month: float = 0.0
+    series: list[tuple[datetime, float]] = field(default_factory=list)  # (ts, % return)
+    error: str | None = None
+
+
+def build_compare(session: Session, profiles, brokers: dict, spy_bars: list | None, now: datetime | None = None,
+                  period: str = "1M") -> tuple[list[CompareRow], list[tuple[datetime, float]]]:
+    from stockbot.usage import spend_this_month_for
+
+    now = now or utcnow()
+    rows = []
+    start_ts = None
+    for p in profiles:
+        r = CompareRow(profile=p)
+        since = now - timedelta(days=30)
+        r.trades_30d = session.scalar(select(func.count()).select_from(Decision).where(
+            Decision.profile == p.id, Decision.status == "submitted", Decision.created_at >= since)) or 0
+        r.blocked_30d = session.scalar(select(func.count()).select_from(Decision).where(
+            Decision.profile == p.id, Decision.status == "rejected", Decision.created_at >= since)) or 0
+        r.ai_cost_month = spend_this_month_for(session, p.id, None, now)
+        b = brokers.get(p.id)
+        if b is not None:
+            try:
+                acct = b.account()
+                r.value, r.day_pct = acct.equity, acct.day_change_pct
+                hist = [pt for pt in b.equity_history(period) if pt.equity > 0]
+                if hist:
+                    base = hist[0].equity
+                    r.series = [(pt.ts, pt.equity / base - 1) for pt in hist]
+                    r.total_pct = acct.equity / base - 1
+                    start_ts = min(start_ts, hist[0].ts) if start_ts else hist[0].ts
+            except Exception as e:
+                r.error = str(e)
+        rows.append(r)
+
+    spy_series: list[tuple[datetime, float]] = []
+    if spy_bars and start_ts is not None:
+        from stockbot.timeutil import NY as _NY
+        start_day = start_ts.astimezone(_NY).date()
+        bars = [b for b in spy_bars if b.day >= start_day]
+        if bars:
+            base = bars[0].close
+            spy_series = [(datetime.combine(b.day, datetime.min.time(), tzinfo=_NY), b.close / base - 1) for b in bars]
+    return rows, spy_series
+
+
+def multi_line_svg(series: dict[str, list[tuple[datetime, float]]], width: int = 900, height: int = 260,
+                   pad: int = 28) -> dict:
+    """Paths for several % return lines on shared axes, plus a zero line and y labels."""
+    pts = [(t, v) for s in series.values() for t, v in s]
+    if len(pts) < 2:
+        return {}
+    t0 = min(t for t, _ in pts).timestamp()
+    t1 = max(t for t, _ in pts).timestamp()
+    lo = min(0.0, min(v for _, v in pts))
+    hi = max(0.0, max(v for _, v in pts))
+    span_t = (t1 - t0) or 1
+    span_v = (hi - lo) or 0.01
+
+    def xy(t, v):
+        x = pad + (width - 2 * pad) * (t.timestamp() - t0) / span_t
+        y = pad + (height - 2 * pad) * (1 - (v - lo) / span_v)
+        return x, y
+
+    paths = {}
+    for name, s in series.items():
+        if len(s) >= 2:
+            paths[name] = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in (xy(t, v) for t, v in s))
+    zero_y = xy(datetime.fromtimestamp(t0, tz=UTC_), 0.0)[1]
+    return {"paths": paths, "zero_y": zero_y, "hi": hi, "lo": lo, "width": width, "height": height, "pad": pad,
+            "start": datetime.fromtimestamp(t0, tz=UTC_), "end": datetime.fromtimestamp(t1, tz=UTC_)}

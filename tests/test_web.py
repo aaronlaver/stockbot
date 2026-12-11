@@ -26,12 +26,12 @@ def _seed_scored(session):
 def test_dashboard_data_with_broker(session):
     _seed_scored(session)
     score = session.query(Score).filter_by(symbol="NVDA").one()
-    session.add(Decision(client_order_id="sb-1", symbol="NVDA", side="buy", qty=1,
+    session.add(Decision(profile="claude", client_order_id="sb-1", symbol="NVDA", side="buy", qty=1,
                          reason="Strong positive earnings news", article_id=1, score_id=score.id, status="submitted"))
     session.commit()
     broker = FakeBroker(orders=[make_order("NVDA", "buy", "sb-1"), make_order("AAPL", "sell", "manual-1")])
 
-    d = build_dashboard(session, broker)
+    d = build_dashboard(session, broker, profile_id="claude")
     assert [h.symbol for h in d.gainers] == ["NVDA"]
     assert [h.symbol for h in d.losers] == ["F", "AAPL"]  # worst first
     assert d.moves[0].decision.reason == "Strong positive earnings news"
@@ -56,7 +56,10 @@ def test_equity_path():
 
 
 def _client(db_url, broker, **kw):
-    return TestClient(create_app(Settings(database_url=db_url, **kw), broker=broker))
+    from conftest import make_profile
+    prof = make_profile()
+    return TestClient(create_app(Settings(database_url=db_url, **kw), brokers={"claude": broker} if broker else {},
+                                 profiles=[prof], market=None))
 
 
 def test_page_renders(db_url, session):
@@ -71,7 +74,7 @@ def test_page_renders(db_url, session):
 def test_page_renders_without_alpaca(db_url):
     r = _client(db_url, None).get("/")
     assert r.status_code == 200
-    assert "Alpaca keys aren" in r.text and "No articles yet" in r.text
+    assert "no Alpaca keys yet" in r.text and "No articles yet" in r.text
 
 
 def test_password(db_url):

@@ -31,19 +31,21 @@ class Settings(BaseSettings):
 
     benchmark_symbol: str = "SPY"
 
+    # Strategy profiles (see profiles.toml). Without the file, one Claude profile runs on the
+    # main Alpaca keys using the AGENT_* settings below.
+    profiles_file: str = "profiles.toml"
+    # Alpha Vantage key for the earnings calendar (free tier is plenty)
+    alphavantage_api_key: str = ""
+
     # Agent (Claude). Paper trading only: live accounts are refused in code.
     agent_enabled: bool = True
+    # Used for the daily briefing, and for the default profile when there's no profiles.toml
+    agent_provider: str = "anthropic"
     agent_model: str = "claude-sonnet-5-5"
+    # Hard cap on all agent + briefing spend per month, across every profile
     agent_monthly_budget_usd: float = Field(default=5.0, ge=0)
     agent_trade_times: str = "09:45,12:30,15:30"  # New York time, trading days only
     agent_briefing_time: str = "16:20"
-    # Hard limits the agent cannot override
-    risk_max_position_pct: float = Field(default=0.20, gt=0, le=1)  # of account value, per stock
-    risk_max_order_pct: float = Field(default=0.10, gt=0, le=1)  # of account value, per order
-    risk_min_cash_pct: float = Field(default=0.05, ge=0, lt=1)  # always keep this much in cash
-    risk_max_trades_per_run: int = Field(default=3, ge=0)
-    risk_max_trades_per_day: int = Field(default=6, ge=0)
-    risk_min_order_usd: float = Field(default=1.0, gt=0)
 
     # Dashboard. If set, the browser asks for this password (any username).
     web_password: str = ""

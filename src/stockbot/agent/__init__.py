@@ -1,6 +1,8 @@
-from stockbot.agent.llm import AgentLLM, AgentLLMError, ClaudeAgentLLM
+from stockbot.agent.llm import AgentLLM, AgentLLMError, ClaudeAgentLLM, OpenAIAgentLLM, make_agent_llm
+from stockbot.agent.profiles import Profile, get_profile, load_profiles
 from stockbot.agent.runner import (
-    budget_left,
+    ALL,
+    RunResult,
     done_slots,
     due_slots,
     execute,
@@ -12,17 +14,23 @@ from stockbot.agent.runner import (
 from stockbot.agent.schema import Briefing, TradeIdea, TradePlan
 
 __all__ = [
+    "ALL",
     "AgentLLM",
     "AgentLLMError",
     "Briefing",
     "ClaudeAgentLLM",
+    "OpenAIAgentLLM",
+    "Profile",
+    "RunResult",
     "TradeIdea",
     "TradePlan",
-    "budget_left",
     "done_slots",
     "due_slots",
     "execute",
+    "get_profile",
     "latest_briefing",
+    "load_profiles",
+    "make_agent_llm",
     "next_slot",
     "run_briefing",
     "run_trade",

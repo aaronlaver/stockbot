@@ -58,6 +58,13 @@
   a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
   .empty { color: var(--muted); padding: 12px 0; }
   .scroll { overflow-x: auto; }
+  .profiles { display: flex; gap: 6px; flex-wrap: wrap; margin: -6px 0 16px; }
+  .profiles a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink); font-size: 13px; }
+  .profiles a:hover { text-decoration: none; border-color: var(--accent); }
+  .profiles a.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); display: inline-block; }
+  .dot.on { background: var(--up); } .dot.nokeys { background: #d9a21b; }
   {% block style %}{% endblock %}
 </style>
 </head>
@@ -66,12 +73,23 @@
 <header>
   <h1>stockbot</h1>
   <nav>
-    <a href="/" class="{{ 'active' if tab == 'dashboard' }}">Dashboard</a>
+    <a href="/{{ '?p=' ~ current.id if current else '' }}" class="{{ 'active' if tab == 'dashboard' }}">Dashboard</a>
+    <a href="/compare" class="{{ 'active' if tab == 'compare' }}">Compare</a>
     <a href="/logs" class="{{ 'active' if tab == 'logs' }}">Logs{% if errors_24h %}<span class="count" title="Errors in the last 24 hours">{{ errors_24h }}</span>{% endif %}</a>
   </nav>
   {% block header_extra %}{% endblock %}
   <span class="meta">Updated {{ now | local('%-I:%M:%S %p') }}{% if refresh %} · refreshes every {{ 'minute' if refresh == 60 else refresh ~ 's' }}{% endif %}</span>
 </header>
+{% if tab == 'dashboard' %}
+<div class="profiles">
+  {% for pr in profiles %}
+    {% set st = 'on' if pr.enabled and pr.id in brokers else ('nokeys' if pr.enabled else '') %}
+    <a href="/?p={{ pr.id }}" class="{{ 'sel' if current and pr.id == current.id }}"
+       title="{{ pr.description }}{{ '' if st == 'on' else (' (enabled, but no Alpaca keys)' if st == 'nokeys' else ' (off)') }}">
+      <span class="dot {{ st }}"></span>{{ pr.name }}</a>
+  {% endfor %}
+</div>
+{% endif %}
 {% block content %}{% endblock %}
 </div>
 </body>

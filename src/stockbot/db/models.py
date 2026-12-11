@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -131,8 +132,12 @@ class Decision(Base):
     __tablename__ = "decisions"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    profile: Mapped[str] = mapped_column(String(32), default="claude", server_default="claude", index=True)
     created_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
     client_order_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    # Prices when the decision was made, so the bot's report card can score it later
+    ref_price: Mapped[float | None] = mapped_column(Float)
+    ref_spy_price: Mapped[float | None] = mapped_column(Float)
     symbol: Mapped[str] = mapped_column(String(16), index=True)
     side: Mapped[str] = mapped_column(String(8))  # buy | sell
     qty: Mapped[float | None] = mapped_column(Float)
@@ -170,6 +175,7 @@ class LLMUsage(Base):
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     ts: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
     purpose: Mapped[str] = mapped_column(String(16))  # score | agent | briefing
+    profile: Mapped[str | None] = mapped_column(String(32), index=True)
     provider: Mapped[str] = mapped_column(String(16))
     model: Mapped[str] = mapped_column(String(64))
     input_tokens: Mapped[int] = mapped_column(Integer)
@@ -181,9 +187,10 @@ class AgentRun(Base):
     """One scheduled (or manual) agent run: a trading pass or the daily briefing."""
 
     __tablename__ = "agent_runs"
-    __table_args__ = (UniqueConstraint("kind", "slot"),)
+    __table_args__ = (UniqueConstraint("profile", "kind", "slot", name="uq_agent_runs_profile_kind_slot"),)
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    profile: Mapped[str] = mapped_column(String(32), default="claude", server_default="claude", index=True)
     kind: Mapped[str] = mapped_column(String(16))  # trade | briefing
     slot: Mapped[str] = mapped_column(String(32))  # e.g. "2026-12-11 09:45", or "manual-<ts>"
     started_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
@@ -192,3 +199,16 @@ class AgentRun(Base):
     detail: Mapped[dict | None] = mapped_column(JSONType)
     model: Mapped[str | None] = mapped_column(String(64))
     cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class EarningsDate(Base):
+    """Scheduled earnings reports (Alpha Vantage), refreshed daily."""
+
+    __tablename__ = "earnings_calendar"
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    report_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    fiscal_date_ending: Mapped[date | None] = mapped_column(Date)
+    eps_estimate: Mapped[float | None] = mapped_column(Float)
+    time_of_day: Mapped[str | None] = mapped_column(String(16))  # pre-market | post-market | unknown
+    fetched_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)

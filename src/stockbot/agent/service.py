@@ -1,0 +1,53 @@
+"""Wires profiles to their brokers, strategies, and LLMs. Used by the CLI, scheduler, and dashboard."""
+
+from __future__ import annotations
+
+import logging
+
+from stockbot.agent.llm import AgentLLM, make_agent_llm
+from stockbot.agent.market import AlpacaMarketData, MarketData
+from stockbot.agent.profiles import Profile, load_profiles
+from stockbot.agent.strategies.base import Strategy
+from stockbot.broker import AlpacaBroker, Broker
+from stockbot.config import Settings
+
+log = logging.getLogger(__name__)
+
+
+def profile_broker(p: Profile) -> Broker | None:
+    """Each profile's own Alpaca account. Always the paper endpoint."""
+    if not p.has_keys:
+        return None
+    return AlpacaBroker(p.alpaca_key, p.alpaca_secret, paper=True)
+
+
+def market_data(s: Settings) -> MarketData | None:
+    if not (s.alpaca_api_key and s.alpaca_secret_key):
+        return None
+    return AlpacaMarketData(s.alpaca_api_key, s.alpaca_secret_key, feed=s.alpaca_data_feed)
+
+
+def profile_llm(p: Profile, s: Settings) -> AgentLLM:
+    return make_agent_llm(p.provider, p.model, s.anthropic_api_key, s.openai_api_key)
+
+
+def briefing_llm(s: Settings) -> AgentLLM:
+    return make_agent_llm(s.agent_provider, s.agent_model, s.anthropic_api_key, s.openai_api_key)
+
+
+def strategy_for(p: Profile, s: Settings) -> Strategy:
+    if p.strategy == "rules":
+        from stockbot.agent.strategies.rules import RulesStrategy
+
+        return RulesStrategy()
+    if p.strategy == "claude":
+        from stockbot.agent.strategies.claude import ClaudeStrategy
+
+        return ClaudeStrategy(profile_llm(p, s))
+    from stockbot.agent.strategies.custom import CustomStrategy
+
+    return CustomStrategy()
+
+
+def all_profiles(s: Settings) -> list[Profile]:
+    return load_profiles(s)

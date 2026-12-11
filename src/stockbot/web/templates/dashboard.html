@@ -61,25 +61,30 @@
     {% endif %}
   </div>
   <div class="card">
-    <h2>Agent</h2>
+    <h2>{{ current.name }}</h2>
+    <div class="muted" style="font-size:12px;margin:-4px 0 8px">{{ current.description }}</div>
     {% if d.last_trade_run %}
       <div class="muted" style="font-size:12px">Last pass {{ d.last_trade_run.started_at | ago(now) }} · {{ d.last_trade_run.status }}</div>
       <p style="margin:4px 0 10px">{{ d.last_trade_run.summary or '' }}</p>
     {% else %}
-      <div class="empty">No trading passes yet.</div>
+      <div class="empty">{{ 'No trading passes yet.' if current.enabled else 'This profile is off. Turn it on in profiles.toml and add its Alpaca keys.' }}</div>
     {% endif %}
     <div class="muted" style="font-size:12px">
-      {% if not settings.agent_enabled %}Agent is turned off (AGENT_ENABLED=false).
+      {% if not settings.agent_enabled %}Agents are turned off (AGENT_ENABLED=false).
+      {% elif not current.enabled %}Off.
       {% elif next_pass %}Next pass {{ next_pass | local('%-I:%M %p') }} ET (trading days)
-      {% else %}Next pass tomorrow at {{ settings.agent_trade_times.split(',')[0] }} ET (trading days){% endif %}
+      {% else %}Next pass tomorrow at {{ current.trade_times.split(',')[0] }} ET (trading days){% endif %}
     </div>
-    {% set agent_spend = d.spend.get('agent', 0) + d.spend.get('briefing', 0) %}
-    {% set budget = settings.agent_monthly_budget_usd %}
+    {% if current.strategy == 'claude' %}
+    {% set budget = current.monthly_budget_usd %}
     <div style="margin-top:14px">
-      <div style="display:flex;justify-content:space-between;font-size:13px"><span>Agent spend this month</span><span>{{ agent_spend | money }} of {{ budget | money }}</span></div>
-      <div class="spendbar"><div style="width: {{ [100, (agent_spend / budget * 100) if budget else 100] | min }}%"></div></div>
-      <div class="muted" style="font-size:12px">News scoring this month: {{ d.spend.get('score', 0) | money }} · total AI spend {{ (d.spend.values() | sum) | money }}</div>
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span>This profile's AI spend this month</span><span>{{ d.profile_spend | money }} of {{ budget | money }}</span></div>
+      <div class="spendbar"><div style="width: {{ [100, (d.profile_spend / budget * 100) if budget else 100] | min }}%"></div></div>
     </div>
+    {% endif %}
+    <div class="muted" style="font-size:12px;margin-top:10px">All AI spend this month: {{ (d.spend.values() | sum) | money }}
+      (news scoring {{ d.spend.get('score', 0) | money }}, agents {{ d.spend.get('agent', 0) | money }}, briefings {{ d.spend.get('briefing', 0) | money }};
+      agent + briefing cap {{ settings.agent_monthly_budget_usd | money }})</div>
   </div>
 </section>
 {% if d.account %}
@@ -168,7 +173,7 @@
 
 
 <section class="card" style="margin-bottom:14px">
-  <h2>Agent decisions · last 7 days</h2>
+  <h2>{{ current.name }} decisions · last 7 days</h2>
   {% if d.decisions %}
   <div class="scroll"><table>
     <tr><th>When</th><th>Symbol</th><th>Action</th><th class="num">Amount</th><th>Outcome</th><th>Reasoning</th></tr>
@@ -184,7 +189,7 @@
     </tr>
     {% endfor %}
   </table></div>
-  {% else %}<div class="empty">No decisions yet. The agent only trades when strong news lines up with its rules, so quiet days are normal.</div>{% endif %}
+  {% else %}<div class="empty">No decisions yet. Quiet days are normal: trades only happen when strong news lines up with the rules.</div>{% endif %}
 </section>
 <section class="card" style="margin-bottom:14px">
   <h2>Recent moves</h2>
