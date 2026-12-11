@@ -136,7 +136,7 @@ news during market hours enters at the open of the next 1-minute bar; news outsi
 enters at the next session's open (so overnight gaps you couldn't trade aren't counted). Exits
 at 1 hour, end of day, next day close, and 5th day close. SPY is entered and exited at the same
 times, and `excess_ret` is the difference. A horizon is only written once it's fully in the
-past, so a cron job fills them in over the following week.
+past, so the scheduler fills them in over the following week.
 
 **Report** (`evaluation/report.py`). Buckets sentiment and shows count, mean and median excess
 return, standard error, hit rate, the Spearman rank correlation, and the strong-positive minus
