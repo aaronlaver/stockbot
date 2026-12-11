@@ -1,30 +1,57 @@
-# The app. Postgres runs separately: see deploy/postgis/ and start that first.
+# Everything in one project: PostGIS plus the app.
 #
 #   docker compose up -d --build     start everything
 #   docker compose logs -f           follow logs
 #   docker compose run --rm scheduler stockbot report --horizon 1d
+#
+# Database files live in the named volume "stockbot_pgdata". The name is fixed, so it stays
+# the same even if you rename this folder, and only "docker compose down -v" deletes it.
 name: stockbot
 
 x-app: &app
   build: .
   image: stockbot:latest
   env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-stockbot}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgis:5432/${POSTGRES_DB:-stockbot}
   restart: unless-stopped
-  networks: [stockbot-db]
   volumes:
     - ./exports:/app/exports
-  logging:
+  logging: &logging
     driver: json-file
     options:
       max-size: "10m"
       max-file: "5"
 
 services:
-  # Waits for Postgres, applies migrations, then exits. The others start after it succeeds.
+  postgis:
+    image: postgis/postgis:17-3.5
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-stockbot}
+      POSTGRES_USER: ${POSTGRES_USER:-stockbot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - stockbot_pgdata:/var/lib/postgresql/data
+    # Localhost only, for psql/QGIS/DBeaver on this machine
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5434}:5432"
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  # Applies migrations, then exits. The app services start after it succeeds.
   migrate:
     <<: *app
     restart: "no"
-    command: ["sh", "-c", "stockbot wait-db && stockbot init-db"]
+    command: ["stockbot", "init-db"]
+    depends_on:
+      postgis:
+        condition: service_healthy
 
   # Live news websocket. Stores and scores articles as they arrive.
   stream:
@@ -34,7 +61,7 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # Every 15 minutes: fill any ingest gaps, retry failed scores, compute forward returns.
+  # Every 15 minutes: fill ingest gaps, retry failed scores, compute forward returns.
   scheduler:
     <<: *app
     command: ["stockbot", "loop", "--interval", "900"]
@@ -42,7 +69,6 @@ services:
       migrate:
         condition: service_completed_successfully
 
-networks:
-  stockbot-db:
-    external: true
-    name: stockbot-db
+volumes:
+  stockbot_pgdata:
+    name: stockbot_pgdata

@@ -8,6 +8,7 @@
 *.egg-info
 .pytest_cache
 tests
-deploy
 exports
 *.sqlite
+backups
+scripts

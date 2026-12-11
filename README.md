@@ -22,44 +22,31 @@ Alpaca news (REST backfill or live websocket)
 
 ## Setup with Docker
 
-Two compose projects: a standalone PostGIS database in `deploy/postgis/` (its own volume and
-network, nothing shared with other databases on the machine) and the app in the repo root.
-
-**1. Database** (once)
+One compose project runs everything: PostGIS, a one-shot migration step, the live news
+stream, and the scheduler.
 
 ```bash
-cd deploy/postgis
 cp .env.example .env
 sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
-docker compose up -d
-docker compose ps                 # wait for "healthy"
-```
-
-Data lives in the named volume `stockbot_pgdata`, so it survives container rebuilds and
-`docker compose down`. Only `docker compose down -v` deletes it. Port 5434 is published on
-127.0.0.1 only, for psql, QGIS, or DBeaver on this machine.
-
-**2. App**
-
-```bash
-cd ../..
-cp .env.example .env
-# Fill in Alpaca and OpenAI keys, and copy the POSTGRES_PASSWORD from
-# deploy/postgis/.env into DATABASE_URL (host stays stockbot-postgis)
+# fill in the Alpaca and OpenAI keys in .env
 docker compose up -d --build
 docker compose logs -f
 ```
 
-That starts three containers:
-
 | service | what it does |
 |---|---|
-| `migrate` | waits for the database, applies migrations, exits |
+| `postgis` | PostGIS 17, data in the `stockbot_pgdata` volume, port 5434 on localhost only |
+| `migrate` | waits for the database to be healthy, applies migrations, exits |
 | `stream` | live news websocket, stores and scores articles as they arrive |
 | `scheduler` | every 15 minutes: fills ingest gaps, retries failed scores, computes forward returns |
 
-`stream` and `scheduler` can safely run side by side. Each article is claimed before it's sent
-to the LLM, so nothing gets scored (or billed) twice.
+`DATABASE_URL` is built from the `POSTGRES_*` values in `.env`, so the password lives in one
+place. `stream` and `scheduler` can safely run side by side: each article is claimed before
+it's sent to the LLM, so nothing gets scored (or billed) twice.
+
+The volume has a fixed name, so renaming or moving this folder keeps the data. Only
+`docker compose down -v` deletes it. To keep the database after retiring stockbot, keep the
+`postgis` service and the `volumes:` block and remove the rest.
 
 **Running commands**
 
@@ -72,16 +59,15 @@ docker compose run --rm scheduler stockbot report --horizon 1d --csv exports/1d.
 
 **Updating** after code changes: `docker compose up -d --build`. Migrations run automatically.
 
-**Backups**: `deploy/postgis/backup.sh` writes a compressed `pg_dump` to
-`deploy/postgis/backups/` and keeps the last 14. Run it nightly from cron, and point your
-regular off-machine backup at that folder.
+**Backups**: `scripts/backup.sh` writes a compressed `pg_dump` to `backups/` and keeps the
+last 14. Run it nightly from cron, and point your off-machine backup at that folder.
 
 ## Setup without Docker
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env        # use the 127.0.0.1:5434 DATABASE_URL line
+cp .env.example .env        # uncomment the 127.0.0.1:5434 DATABASE_URL line
 stockbot init-db
 ```
 
