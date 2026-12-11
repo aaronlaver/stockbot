@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     max_score_attempts: int = Field(default=3, ge=1)
 
     benchmark_symbol: str = "SPY"
+
+    # Dashboard. If set, the browser asks for this password (any username).
+    web_password: str = ""
     log_level: str = "INFO"
 
     def require_alpaca(self) -> None:

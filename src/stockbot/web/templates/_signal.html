@@ -1,0 +1,11 @@
+<div class="news">
+  <div class="top">
+    <span class="pill {{ s.sentiment | tone }}">{{ '%+d' | format(s.sentiment) if s.sentiment else '0' }}</span>
+    <span class="sym">{{ s.symbol }}</span>
+    <span class="tag">{{ s.event_type | replace('_', ' ') }}</span>
+    {% if s.novelty != 'new' %}<span class="tag">{{ s.novelty }}</span>{% endif %}
+    <span class="muted" style="margin-left:auto;font-size:12px;white-space:nowrap">{{ s.published_at | ago(now) }}</span>
+  </div>
+  <div class="headline">{% if s.url %}<a href="{{ s.url }}" target="_blank" rel="noopener">{{ s.headline }}</a>{% else %}{{ s.headline }}{% endif %}</div>
+  <div class="why">{{ s.rationale }}</div>
+</div>

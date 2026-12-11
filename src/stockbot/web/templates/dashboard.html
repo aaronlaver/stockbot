@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>stockbot</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #1c2330; --muted: #6b7484; --line: #e4e7ec;
+    --up: #0f8a5f; --up-bg: #e6f5ee; --down: #c2362f; --down-bg: #fbeceb; --accent: #2f5bd3;
+    --warn-bg: #fff6e0; --warn-ink: #7a5300;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --card: #1a1f27; --ink: #e6e9ef; --muted: #8b94a5; --line: #2a313c;
+      --up: #3ccf91; --up-bg: #15302a; --down: #ff6b62; --down-bg: #3a1d1d; --accent: #7aa2ff;
+      --warn-bg: #3a2f12; --warn-ink: #f3cd6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 20px 40px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: -0.2px; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
+  .badge.paper { background: #e8eefc; color: #2f5bd3; }
+  .badge.live { background: var(--down-bg); color: var(--down); font-weight: 600; }
+  .badge.open { background: var(--up-bg); color: var(--up); }
+  header .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .banner { background: var(--warn-bg); color: var(--warn-ink); padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
+  .grid { display: grid; gap: 14px; }
+  .kpis { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
+  .two { grid-template-columns: 3fr 2fr; margin-bottom: 14px; }
+  .half { grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
+  @media (max-width: 900px) { .kpis { grid-template-columns: 1fr 1fr; } .two, .half { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .kpi .label { color: var(--muted); font-size: 12px; }
+  .kpi .value { font-size: 24px; font-weight: 600; letter-spacing: -0.4px; margin-top: 2px; }
+  .kpi .sub { font-size: 13px; margin-top: 2px; }
+  .up { color: var(--up); } .down { color: var(--down); } .flat, .muted { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sym { font-weight: 600; }
+  .pill { display: inline-block; min-width: 34px; text-align: center; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 6px; }
+  .pill.up { background: var(--up-bg); } .pill.down { background: var(--down-bg); } .pill.flat { background: var(--line); }
+  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; margin-left: 4px; white-space: nowrap; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .board-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .board-row:last-child { border-bottom: 0; }
+  .board-row .sym { width: 60px; } .board-row .grow { flex: 1; color: var(--muted); font-size: 12px; }
+  .news { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .news:last-child { border-bottom: 0; }
+  .news .top { display: flex; align-items: center; gap: 8px; }
+  .news .headline { font-weight: 500; }
+  .news .why { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .why-cell { max-width: 380px; font-size: 13px; }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .health { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; }
+  .health div span { display: block; color: var(--muted); font-size: 12px; }
+  svg .line { fill: none; stroke: var(--accent); stroke-width: 2; }
+  .scroll { overflow-x: auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>stockbot</h1>
+  {% if d.account %}
+    <span class="badge {{ 'paper' if d.account.paper else 'live' }}">{{ 'Paper account' if d.account.paper else 'LIVE MONEY' }}</span>
+  {% endif %}
+  {% if d.clock %}
+    {% if d.clock.is_open %}
+      <span class="badge open">Market open · closes {{ d.clock.next_close | local('%-I:%M %p') }}</span>
+    {% else %}
+      <span class="badge">Market closed · opens {{ d.clock.next_open | local('%a %-I:%M %p') }}</span>
+    {% endif %}
+  {% endif %}
+  <span class="meta">Updated {{ d.generated_at | local('%-I:%M:%S %p') }} · refreshes every minute</span>
+</header>
+
+{% if d.broker_error %}<div class="banner">{{ d.broker_error }}</div>{% endif %}
+{% for w in d.health.warnings %}<div class="banner">{{ w }}</div>{% endfor %}
+
+{% if d.account %}
+<section class="grid kpis">
+  <div class="card kpi">
+    <div class="label">Account value</div>
+    <div class="value">{{ d.account.equity | money }}</div>
+    <div class="sub {{ d.account.day_change | tone }}">{{ d.account.day_change | money(true) }} ({{ d.account.day_change_pct | pct }}) today</div>
+  </div>
+  <div class="card kpi">
+    <div class="label">Invested</div>
+    <div class="value">{{ d.account.positions_value | money }}</div>
+    <div class="sub muted">{{ d.holdings | length }} holding{{ '' if d.holdings | length == 1 else 's' }}</div>
+  </div>
+  <div class="card kpi">
+    <div class="label">Unrealized gain/loss</div>
+    <div class="value {{ d.total_unrealized | tone }}">{{ d.total_unrealized | money(true) }}</div>
+    <div class="sub {{ d.total_unrealized | tone }}">{{ (d.total_unrealized / d.total_cost) | pct if d.total_cost else '-' }} on cost</div>
+  </div>
+  <div class="card kpi">
+    <div class="label">Cash</div>
+    <div class="value">{{ d.account.cash | money }}</div>
+    <div class="sub muted">{{ d.account.buying_power | money }} buying power</div>
+  </div>
+</section>
+
+<section class="grid two">
+  <div class="card">
+    <h2>Account value, last month</h2>
+    {% if equity_path %}
+      <svg viewBox="0 0 640 140" width="100%" height="140" preserveAspectRatio="none" role="img" aria-label="Account value over the last month">
+        <path class="line" d="{{ equity_path }}" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <div class="muted" style="display:flex;justify-content:space-between;font-size:12px;margin-top:4px">
+        <span>{{ d.equity[0].ts | local('%b %-d') }} · {{ d.equity[0].equity | money }}</span>
+        <span>{{ d.equity[-1].ts | local('%b %-d') }} · {{ d.equity[-1].equity | money }}</span>
+      </div>
+    {% else %}
+      <div class="empty">Not enough history yet.</div>
+    {% endif %}
+  </div>
+  <div class="card">
+    <h2>Leaderboard</h2>
+    {% if not d.holdings %}
+      <div class="empty">No holdings yet.</div>
+    {% else %}
+      <div class="muted" style="font-size:12px;margin-bottom:2px">Biggest gains</div>
+      {% for h in d.gainers %}
+        <div class="board-row"><span class="sym">{{ h.symbol }}</span><span class="grow">{{ h.unrealized_pl | money(true) }} · today {{ h.intraday_plpc | pct }}</span><span class="pill up">{{ h.unrealized_plpc | pct }}</span></div>
+      {% else %}<div class="empty">None in the green.</div>{% endfor %}
+      <div class="muted" style="font-size:12px;margin:10px 0 2px">Biggest losses</div>
+      {% for h in d.losers %}
+        <div class="board-row"><span class="sym">{{ h.symbol }}</span><span class="grow">{{ h.unrealized_pl | money(true) }} · today {{ h.intraday_plpc | pct }}</span><span class="pill down">{{ h.unrealized_plpc | pct }}</span></div>
+      {% else %}<div class="empty">None in the red.</div>{% endfor %}
+    {% endif %}
+  </div>
+</section>
+
+<section class="card" style="margin-bottom:14px">
+  <h2>Holdings</h2>
+  {% if d.holdings %}
+  <div class="scroll"><table>
+    <tr><th>Symbol</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Price</th><th class="num">Value</th><th class="num">Today</th><th class="num">Gain/loss</th><th class="num">%</th></tr>
+    {% for h in d.holdings %}
+    <tr>
+      <td class="sym">{{ h.symbol }}</td>
+      <td class="num">{{ '%g' | format(h.qty) }}</td>
+      <td class="num">{{ h.avg_entry_price | money }}</td>
+      <td class="num">{{ h.current_price | money }}</td>
+      <td class="num">{{ h.market_value | money }}</td>
+      <td class="num {{ h.intraday_plpc | tone }}">{{ h.intraday_plpc | pct }}</td>
+      <td class="num {{ h.unrealized_pl | tone }}">{{ h.unrealized_pl | money(true) }}</td>
+      <td class="num"><span class="pill {{ h.unrealized_plpc | tone }}">{{ h.unrealized_plpc | pct }}</span></td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<div class="empty">No holdings yet.</div>{% endif %}
+</section>
+
+<section class="card" style="margin-bottom:14px">
+  <h2>Recent moves</h2>
+  {% if d.moves %}
+  <div class="scroll"><table>
+    <tr><th>When</th><th>Symbol</th><th>Action</th><th class="num">Shares</th><th class="num">Price</th><th>Status</th><th>Why</th></tr>
+    {% for m in d.moves %}
+    <tr>
+      <td class="muted" style="white-space:nowrap">{{ m.order.when | local }}</td>
+      <td class="sym">{{ m.order.symbol }}</td>
+      <td><span class="pill {{ 'up' if m.order.side == 'buy' else 'down' }}">{{ m.order.side | upper }}</span></td>
+      <td class="num">{{ '%g' | format(m.order.filled_qty or m.order.qty or 0) }}</td>
+      <td class="num">{{ m.order.filled_avg_price | money }}</td>
+      <td>{{ m.order.status | replace('_', ' ') }}</td>
+      <td class="why-cell">
+        {% if m.decision %}
+          {{ m.decision.reason }}
+          {% if m.decision.score %}<span class="tag">sentiment {{ '%+d' | format(m.decision.score.sentiment) }}</span>{% endif %}
+          {% if m.decision.article %}<br><a href="{{ m.decision.article.url }}" target="_blank" rel="noopener">{{ m.decision.article.headline }}</a>{% endif %}
+        {% elif m.order.by_bot %}
+          <span class="muted">Placed by stockbot (no reasoning recorded)</span>
+        {% else %}
+          <span class="muted">Manual trade</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<div class="empty">No orders yet. Stockbot only collects and scores news right now; trading comes after the signal proves out.</div>{% endif %}
+</section>
+{% endif %}
+
+<section class="grid half">
+  <div class="card">
+    <h2>News on your holdings · last 7 days</h2>
+    {% for s in d.holding_news %}{% include "_signal.html" %}
+    {% else %}<div class="empty">{{ 'No scored news on your holdings this week.' if d.holdings else 'Shows here once you hold something.' }}</div>{% endfor %}
+  </div>
+  <div class="card">
+    <h2>Strongest signals · last 48 hours</h2>
+    {% for s in d.top_signals %}{% include "_signal.html" %}
+    {% else %}<div class="empty">No strong signals yet.</div>{% endfor %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>Bot health</h2>
+  <div class="health">
+    <div><span>Articles collected</span>{{ '{:,}'.format(d.health.articles_total) }}</div>
+    <div><span>Last 24 hours</span>{{ '{:,}'.format(d.health.articles_24h) }}</div>
+    <div><span>Newest article</span>{{ d.health.latest_published | ago(now) }}</div>
+    <div><span>Last scored</span>{{ d.health.latest_scored | ago(now) }}</div>
+    <div><span>Scored / skipped / failed</span>{{ d.health.jobs.get('done', 0) }} / {{ d.health.jobs.get('skipped', 0) }} / {{ d.health.jobs.get('failed', 0) }}</div>
+    <div><span>Forward returns measured</span>{{ '{:,}'.format(d.health.forward_returns) }}</div>
+    <div><span>Scoring model</span>{{ model }}</div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>

@@ -35,7 +35,8 @@ docker compose logs -f
 
 | service | what it does |
 |---|---|
-| `postgis` | PostGIS 17, data in the `stockbot_pgdata` volume, port 5434 on localhost only |
+| `postgis` | PostGIS 17, data in `/home/geoace/pg_data`, port 5434 on localhost only |
+| `web` | dashboard at http://localhost:8050 |
 | `migrate` | waits for the database to be healthy, applies migrations, exits |
 | `stream` | live news websocket, stores and scores articles as they arrive |
 | `scheduler` | every 15 minutes: fills ingest gaps, retries failed scores, computes forward returns |
@@ -44,9 +45,9 @@ docker compose logs -f
 place. `stream` and `scheduler` can safely run side by side: each article is claimed before
 it's sent to the LLM, so nothing gets scored (or billed) twice.
 
-The volume has a fixed name, so renaming or moving this folder keeps the data. Only
-`docker compose down -v` deletes it. To keep the database after retiring stockbot, keep the
-`postgis` service and the `volumes:` block and remove the rest.
+Database files live in `/home/geoace/pg_data` (set `PGDATA_DIR` in `.env` to change it), so
+they survive rebuilds, `docker compose down`, and renaming this folder. To keep the database
+after retiring stockbot, keep the `postgis` service and remove the rest.
 
 **Running commands**
 
@@ -61,6 +62,26 @@ docker compose run --rm scheduler stockbot report --horizon 1d --csv exports/1d.
 
 **Backups**: `scripts/backup.sh` writes a compressed `pg_dump` to `backups/` and keeps the
 last 14. Run it nightly from cron, and point your off-machine backup at that folder.
+
+## Dashboard
+
+Open http://localhost:8050 on the machine running the containers. It refreshes every minute and shows:
+
+- **Account**: value, today's change, invested amount, unrealized gain/loss, cash. A badge
+  shows whether it's the paper account or live money, and whether the market is open.
+- **Leaderboard**: your holdings with the biggest gains and losses, plus today's move.
+- **Holdings**: shares, average cost, price, value, and gain/loss for each position.
+- **Recent moves**: the last 50 orders. Orders the bot places show the reason, the sentiment
+  score, and a link to the article behind them. Anything you trade by hand shows as manual.
+- **News on your holdings**: scored articles about things you own from the last week, each
+  linked to the source article with the model's one-line reasoning.
+- **Strongest signals**: the most positive and negative primary news from the last 48 hours.
+- **Bot health**: article counts, when the last article arrived and was scored, and warnings
+  if the stream looks stalled or scoring is failing.
+
+The port is bound to localhost. To reach it from another machine, use an SSH tunnel
+(`ssh -L 8050:localhost:8050 you@host`) rather than opening the port. Set `WEB_PASSWORD` in
+`.env` to require a password as well.
 
 ## Setup without Docker
 

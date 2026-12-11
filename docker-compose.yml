@@ -3,9 +3,9 @@
 #   docker compose up -d --build     start everything
 #   docker compose logs -f           follow logs
 #   docker compose run --rm scheduler stockbot report --horizon 1d
+#   open http://localhost:8050       dashboard
 #
-# Database files live in the named volume "stockbot_pgdata". The name is fixed, so it stays
-# the same even if you rename this folder, and only "docker compose down -v" deletes it.
+# Database files live in /home/geoace/pg_data on the host (override with PGDATA_DIR in .env).
 name: stockbot
 
 x-app: &app
@@ -32,7 +32,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-stockbot}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
     volumes:
-      - stockbot_pgdata:/var/lib/postgresql/data
+      - ${PGDATA_DIR:-/home/geoace/pg_data}:/var/lib/postgresql/data
     # Localhost only, for psql/QGIS/DBeaver on this machine
     ports:
       - "127.0.0.1:${POSTGRES_HOST_PORT:-5434}:5432"
@@ -69,6 +69,12 @@ services:
       migrate:
         condition: service_completed_successfully
 
-volumes:
-  stockbot_pgdata:
-    name: stockbot_pgdata
+  # Dashboard at http://localhost:8050 (bound to this machine only)
+  web:
+    <<: *app
+    command: ["stockbot", "web", "--port", "8000"]
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8050}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully

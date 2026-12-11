@@ -16,6 +16,9 @@ dependencies = [
     "pydantic-settings>=2.6,<3",
     "typer>=0.29,<0.30",
     "psycopg[binary]>=3.2,<4",
+    "fastapi>=0.167,<0.168",
+    "uvicorn>=0.54,<0.55",
+    "jinja2>=3.1,<4",
 ]
 
 [project.optional-dependencies]
@@ -28,7 +31,7 @@ stockbot = "stockbot.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stockbot = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
+stockbot = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py", "web/templates/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

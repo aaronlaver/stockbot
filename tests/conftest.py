@@ -114,3 +114,51 @@ class FakePrices:
                 o, c = session_bounds_utc(d)
                 out.append(DailyBar(d, self.p(symbol, o), self.p(symbol, c)))
         return out
+
+
+from stockbot.broker import AccountSummary, EquityPoint, Holding, MarketClock, OrderRow
+
+
+class FakeBroker:
+    def __init__(self, holdings=None, orders=None, fail=False):
+        self._holdings = holdings if holdings is not None else [
+            Holding("NVDA", 2, 120.0, 138.0, 276.0, 240.0, 36.0, 0.15, 0.021),
+            Holding("AAPL", 1, 230.0, 225.4, 225.4, 230.0, -4.6, -0.02, -0.004),
+            Holding("F", 10, 11.0, 10.12, 101.2, 110.0, -8.8, -0.08, 0.011),
+        ]
+        self._orders = orders or []
+        self.fail = fail
+
+    def _check(self):
+        if self.fail:
+            from stockbot.broker import BrokerError
+            raise BrokerError("Alpaca request failed: 401 unauthorized")
+
+    def account(self):
+        self._check()
+        return AccountSummary(True, "ACTIVE", 1005.0, 995.0, 402.4, 402.4, 602.6)
+
+    def holdings(self):
+        self._check()
+        return list(self._holdings)
+
+    def orders(self, limit=50):
+        self._check()
+        return list(self._orders)
+
+    def clock(self):
+        self._check()
+        return MarketClock(True, ny(2026, 12, 14, 9, 30), ny(2026, 12, 11, 16, 0))
+
+    def equity_history(self, period="1M"):
+        self._check()
+        return [EquityPoint(ny(2026, 11, d, 16, 0), 1000 + d) for d in range(10, 30)]
+
+
+def make_order(symbol, side, client_id, filled=True):
+    t = ny(2026, 12, 11, 10, 5)
+    return OrderRow(
+        id=f"o-{client_id}", client_order_id=client_id, symbol=symbol, side=side, qty=1, notional=None,
+        filled_qty=1 if filled else 0, filled_avg_price=100.0 if filled else None,
+        status="filled" if filled else "new", order_type="market", submitted_at=t, filled_at=t if filled else None,
+    )

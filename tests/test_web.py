@@ -1,0 +1,82 @@
+import base64
+
+from fastapi.testclient import TestClient
+
+from stockbot.config import Settings
+from stockbot.db import Decision, Score
+from stockbot.ingest import upsert_articles
+from stockbot.scoring import run_scoring
+from stockbot.timeutil import utcnow
+from stockbot.web.app import create_app
+from stockbot.web.data import build_dashboard, equity_svg_path
+
+from conftest import FakeBroker, FakeScorer, make_item, make_order
+
+
+def _seed_scored(session):
+    now = utcnow()
+    upsert_articles(session, [
+        make_item(1, symbols=("NVDA",), created=now, headline="Nvidia raises guidance"),
+        make_item(2, symbols=("TSLA",), created=now, headline="Tesla recalls vehicles"),
+    ])
+    session.commit()
+    run_scoring(session, FakeScorer(sentiment=4), 6, 3)
+
+
+def test_dashboard_data_with_broker(session):
+    _seed_scored(session)
+    score = session.query(Score).filter_by(symbol="NVDA").one()
+    session.add(Decision(client_order_id="sb-1", symbol="NVDA", side="buy", qty=1,
+                         reason="Strong positive earnings news", article_id=1, score_id=score.id, status="submitted"))
+    session.commit()
+    broker = FakeBroker(orders=[make_order("NVDA", "buy", "sb-1"), make_order("AAPL", "sell", "manual-1")])
+
+    d = build_dashboard(session, broker)
+    assert [h.symbol for h in d.gainers] == ["NVDA"]
+    assert [h.symbol for h in d.losers] == ["F", "AAPL"]  # worst first
+    assert d.moves[0].decision.reason == "Strong positive earnings news"
+    assert d.moves[0].decision.article.headline == "Nvidia raises guidance"
+    assert d.moves[1].decision is None and not d.moves[1].order.by_bot
+    assert [s.symbol for s in d.holding_news] == ["NVDA"]  # TSLA isn't held
+    assert {s.symbol for s in d.top_signals} == {"NVDA", "TSLA"}
+    assert round(d.total_unrealized, 2) == 22.6
+
+
+def test_broker_failure_still_shows_news(session):
+    _seed_scored(session)
+    d = build_dashboard(session, FakeBroker(fail=True))
+    assert "401" in d.broker_error and d.account is None
+    assert len(d.top_signals) == 2
+
+
+def test_equity_path():
+    assert equity_svg_path([]) == ""
+    path = equity_svg_path(FakeBroker().equity_history())
+    assert path.startswith("M") and path.count("L") == 19
+
+
+def _client(db_url, broker, **kw):
+    return TestClient(create_app(Settings(database_url=db_url, **kw), broker=broker))
+
+
+def test_page_renders(db_url, session):
+    _seed_scored(session)
+    r = _client(db_url, FakeBroker(orders=[make_order("NVDA", "buy", "sb-9")])).get("/")
+    assert r.status_code == 200
+    for text in ("Paper account", "Leaderboard", "NVDA", "Nvidia raises guidance", "Recent moves",
+                 "Placed by stockbot (no reasoning recorded)", "Bot health"):
+        assert text in r.text, text
+
+
+def test_page_renders_without_alpaca(db_url):
+    r = _client(db_url, None).get("/")
+    assert r.status_code == 200
+    assert "Alpaca keys aren" in r.text and "No articles yet" in r.text
+
+
+def test_password(db_url):
+    c = _client(db_url, None, web_password="hunter2")
+    assert c.get("/").status_code == 401
+    assert c.get("/healthz").status_code == 200
+    good = base64.b64encode(b"me:hunter2").decode()
+    assert c.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200

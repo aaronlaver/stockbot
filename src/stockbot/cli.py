@@ -270,6 +270,21 @@ def stream(
 
 
 @app.command()
+def web(
+    host: Annotated[str, typer.Option()] = "0.0.0.0",
+    port: Annotated[int, typer.Option()] = 8000,
+) -> None:
+    """Serve the dashboard."""
+    import uvicorn
+
+    from stockbot.web.app import create_app
+
+    s = get_settings()
+    _setup(s)
+    uvicorn.run(create_app(s), host=host, port=port, log_level=s.log_level.lower())
+
+
+@app.command()
 def status() -> None:
     """Counts of what's in the database."""
     s = get_settings()

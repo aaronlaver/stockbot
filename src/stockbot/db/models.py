@@ -119,3 +119,28 @@ class ForwardReturn(Base):
     bench_ret: Mapped[float | None] = mapped_column(Float)
     excess_ret: Mapped[float | None] = mapped_column(Float)
     computed_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+
+
+class Decision(Base):
+    """Why the bot placed (or would place) an order. Linked to the article and score behind it.
+
+    Written by the trading module (not built yet). The dashboard matches these to Alpaca
+    orders via client_order_id, so every bot trade shows its reasoning and source article.
+    """
+
+    __tablename__ = "decisions"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
+    client_order_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    side: Mapped[str] = mapped_column(String(8))  # buy | sell
+    qty: Mapped[float | None] = mapped_column(Float)
+    notional: Mapped[float | None] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(16), default="proposed")  # proposed | submitted | rejected
+    reason: Mapped[str] = mapped_column(Text)
+    article_id: Mapped[int | None] = mapped_column(ForeignKey("articles.id", ondelete="SET NULL"))
+    score_id: Mapped[int | None] = mapped_column(ForeignKey("scores.id", ondelete="SET NULL"))
+
+    article: Mapped[Article | None] = relationship(lazy="joined")
+    score: Mapped[Score | None] = relationship(lazy="joined")

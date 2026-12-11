@@ -1,0 +1,192 @@
+"""Read-only view of the Alpaca brokerage account: balances, positions, orders, history."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Protocol
+
+from stockbot.timeutil import ensure_utc
+
+log = logging.getLogger(__name__)
+
+# Orders placed by stockbot carry this prefix in client_order_id, so the UI can
+# match them to the decision (article + score) that caused them.
+BOT_ORDER_PREFIX = "sb-"
+
+
+class BrokerError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class AccountSummary:
+    paper: bool
+    status: str
+    equity: float
+    last_equity: float  # equity at the previous close
+    cash: float
+    buying_power: float
+    positions_value: float
+
+    @property
+    def day_change(self) -> float:
+        return self.equity - self.last_equity
+
+    @property
+    def day_change_pct(self) -> float | None:
+        return self.day_change / self.last_equity if self.last_equity else None
+
+
+@dataclass(frozen=True)
+class Holding:
+    symbol: str
+    qty: float
+    avg_entry_price: float
+    current_price: float
+    market_value: float
+    cost_basis: float
+    unrealized_pl: float
+    unrealized_plpc: float
+    intraday_plpc: float  # today's move
+
+
+@dataclass(frozen=True)
+class OrderRow:
+    id: str
+    client_order_id: str
+    symbol: str
+    side: str
+    qty: float | None
+    notional: float | None
+    filled_qty: float
+    filled_avg_price: float | None
+    status: str
+    order_type: str
+    submitted_at: datetime | None
+    filled_at: datetime | None
+
+    @property
+    def by_bot(self) -> bool:
+        return self.client_order_id.startswith(BOT_ORDER_PREFIX)
+
+    @property
+    def when(self) -> datetime | None:
+        return self.filled_at or self.submitted_at
+
+
+@dataclass(frozen=True)
+class MarketClock:
+    is_open: bool
+    next_open: datetime
+    next_close: datetime
+
+
+@dataclass(frozen=True)
+class EquityPoint:
+    ts: datetime
+    equity: float
+
+
+class Broker(Protocol):
+    def account(self) -> AccountSummary: ...
+    def holdings(self) -> list[Holding]: ...
+    def orders(self, limit: int = 50) -> list[OrderRow]: ...
+    def clock(self) -> MarketClock: ...
+    def equity_history(self, period: str = "1M") -> list[EquityPoint]: ...
+
+
+def _f(v) -> float:
+    return float(v) if v not in (None, "") else 0.0
+
+
+def _opt(v) -> float | None:
+    return float(v) if v not in (None, "") else None
+
+
+def _enum(v) -> str:
+    return str(getattr(v, "value", v) or "")
+
+
+class AlpacaBroker:
+    def __init__(self, api_key: str, secret_key: str, paper: bool = True) -> None:
+        from alpaca.trading.client import TradingClient
+
+        self.paper = paper
+        self._client = TradingClient(api_key=api_key, secret_key=secret_key, paper=paper)
+
+    def _call(self, fn, *args):
+        try:
+            return fn(*args)
+        except Exception as e:
+            raise BrokerError(f"Alpaca request failed: {e}") from e
+
+    def account(self) -> AccountSummary:
+        a = self._call(self._client.get_account)
+        return AccountSummary(
+            paper=self.paper,
+            status=_enum(a.status),
+            equity=_f(a.equity),
+            last_equity=_f(a.last_equity),
+            cash=_f(a.cash),
+            buying_power=_f(a.buying_power),
+            positions_value=_f(a.long_market_value) + _f(a.short_market_value),
+        )
+
+    def holdings(self) -> list[Holding]:
+        return [
+            Holding(
+                symbol=p.symbol,
+                qty=_f(p.qty),
+                avg_entry_price=_f(p.avg_entry_price),
+                current_price=_f(p.current_price),
+                market_value=_f(p.market_value),
+                cost_basis=_f(p.cost_basis),
+                unrealized_pl=_f(p.unrealized_pl),
+                unrealized_plpc=_f(p.unrealized_plpc),
+                intraday_plpc=_f(p.unrealized_intraday_plpc),
+            )
+            for p in self._call(self._client.get_all_positions)
+        ]
+
+    def orders(self, limit: int = 50) -> list[OrderRow]:
+        from alpaca.trading.enums import QueryOrderStatus
+        from alpaca.trading.requests import GetOrdersRequest
+
+        req = GetOrdersRequest(status=QueryOrderStatus.ALL, limit=limit, nested=False)
+        return [
+            OrderRow(
+                id=str(o.id),
+                client_order_id=o.client_order_id or "",
+                symbol=o.symbol or "",
+                side=_enum(o.side),
+                qty=_opt(o.qty),
+                notional=_opt(o.notional),
+                filled_qty=_f(o.filled_qty),
+                filled_avg_price=_opt(o.filled_avg_price),
+                status=_enum(o.status),
+                order_type=_enum(o.order_type or o.type),
+                submitted_at=ensure_utc(o.submitted_at) if o.submitted_at else None,
+                filled_at=ensure_utc(o.filled_at) if o.filled_at else None,
+            )
+            for o in self._call(self._client.get_orders, req)
+        ]
+
+    def clock(self) -> MarketClock:
+        c = self._call(self._client.get_clock)
+        return MarketClock(c.is_open, ensure_utc(c.next_open), ensure_utc(c.next_close))
+
+    def equity_history(self, period: str = "1M") -> list[EquityPoint]:
+        from alpaca.trading.requests import GetPortfolioHistoryRequest
+
+        h = self._call(
+            self._client.get_portfolio_history, GetPortfolioHistoryRequest(period=period, timeframe="1D")
+        )
+        from datetime import timezone
+
+        return [
+            EquityPoint(datetime.fromtimestamp(ts, tz=timezone.utc), float(eq))
+            for ts, eq in zip(h.timestamp or [], h.equity or [])
+            if eq is not None
+        ]
