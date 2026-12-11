@@ -12,6 +12,7 @@ from fastapi.templating import Jinja2Templates
 from stockbot.broker import AlpacaBroker, Broker
 from stockbot.config import Settings, get_settings
 from stockbot.db import session_scope
+from stockbot.agent.runner import next_slot
 from stockbot.scoring.factory import scorer_model
 from stockbot.timeutil import NY, ensure_utc, utcnow
 from stockbot.web.data import build_dashboard, equity_svg_path, errors_last_24h, load_logs
@@ -96,6 +97,8 @@ def create_app(settings: Settings | None = None, broker: Broker | None = None) -
                     "model": f"{settings.scorer_provider} / {scorer_model(settings)}",
                     "now": utcnow(),
                     "errors_24h": errors_last_24h(session),
+                    "settings": settings,
+                    "next_pass": next_slot(utcnow(), settings),
                 },
             )
 

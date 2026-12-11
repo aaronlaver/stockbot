@@ -12,6 +12,13 @@
   .empty { color: var(--muted); padding: 12px 0; }
   .health { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 20px; }
   .health div span { display: block; color: var(--muted); font-size: 12px; }
+  .brief h3 { margin: 0 0 6px; font-size: 17px; letter-spacing: -0.2px; }
+  .brief p { margin: 0 0 8px; }
+  .brief details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .brief .old { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+  .spendbar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 6px 0 4px; }
+  .spendbar div { height: 100%; background: var(--accent); }
+  .st-rejected, .st-error { color: var(--down); } .st-submitted { color: var(--up); }
   svg .line { fill: none; stroke: var(--accent); stroke-width: 2; }
   .scroll { overflow-x: auto; }
 {% endblock %}
@@ -32,6 +39,49 @@
 {% if d.broker_error %}<div class="banner">{{ d.broker_error }}</div>{% endif %}
 {% for w in d.health.warnings %}<div class="banner">{{ w }}</div>{% endfor %}
 
+
+<section class="grid two">
+  <div class="card brief">
+    <h2>Daily briefing</h2>
+    {% if d.briefing %}
+      <div class="muted" style="font-size:12px;margin-bottom:4px">{{ d.briefing.started_at | local('%A, %b %-d') }}</div>
+      <h3>{{ d.briefing.detail.headline }}</h3>
+      {% for para in d.briefing.detail.body.split('\n') if para.strip() %}<p>{{ para }}</p>{% endfor %}
+      {% if d.older_briefings %}
+      <details><summary>Earlier briefings</summary>
+        {% for b in d.older_briefings %}
+        <div class="old"><div class="muted" style="font-size:12px">{{ b.started_at | local('%a %b %-d') }}</div>
+          <strong>{{ b.detail.headline }}</strong>
+          {% for para in b.detail.body.split('\n') if para.strip() %}<p>{{ para }}</p>{% endfor %}</div>
+        {% endfor %}
+      </details>
+      {% endif %}
+    {% else %}
+      <div class="empty">The first briefing arrives after today's close ({{ settings.agent_briefing_time }} ET on trading days).</div>
+    {% endif %}
+  </div>
+  <div class="card">
+    <h2>Agent</h2>
+    {% if d.last_trade_run %}
+      <div class="muted" style="font-size:12px">Last pass {{ d.last_trade_run.started_at | ago(now) }} · {{ d.last_trade_run.status }}</div>
+      <p style="margin:4px 0 10px">{{ d.last_trade_run.summary or '' }}</p>
+    {% else %}
+      <div class="empty">No trading passes yet.</div>
+    {% endif %}
+    <div class="muted" style="font-size:12px">
+      {% if not settings.agent_enabled %}Agent is turned off (AGENT_ENABLED=false).
+      {% elif next_pass %}Next pass {{ next_pass | local('%-I:%M %p') }} ET (trading days)
+      {% else %}Next pass tomorrow at {{ settings.agent_trade_times.split(',')[0] }} ET (trading days){% endif %}
+    </div>
+    {% set agent_spend = d.spend.get('agent', 0) + d.spend.get('briefing', 0) %}
+    {% set budget = settings.agent_monthly_budget_usd %}
+    <div style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;font-size:13px"><span>Agent spend this month</span><span>{{ agent_spend | money }} of {{ budget | money }}</span></div>
+      <div class="spendbar"><div style="width: {{ [100, (agent_spend / budget * 100) if budget else 100] | min }}%"></div></div>
+      <div class="muted" style="font-size:12px">News scoring this month: {{ d.spend.get('score', 0) | money }} · total AI spend {{ (d.spend.values() | sum) | money }}</div>
+    </div>
+  </div>
+</section>
 {% if d.account %}
 <section class="grid kpis">
   <div class="card kpi">
@@ -116,6 +166,26 @@
   {% else %}<div class="empty">No holdings yet.</div>{% endif %}
 </section>
 
+
+<section class="card" style="margin-bottom:14px">
+  <h2>Agent decisions · last 7 days</h2>
+  {% if d.decisions %}
+  <div class="scroll"><table>
+    <tr><th>When</th><th>Symbol</th><th>Action</th><th class="num">Amount</th><th>Outcome</th><th>Reasoning</th></tr>
+    {% for x in d.decisions %}
+    <tr>
+      <td class="muted" style="white-space:nowrap">{{ x.created_at | local }}</td>
+      <td class="sym">{{ x.symbol }}</td>
+      <td><span class="pill {{ 'up' if x.side == 'buy' else 'down' }}">{{ x.side | upper }}</span></td>
+      <td class="num">{% if x.notional %}{{ x.notional | money }}{% elif x.qty %}{{ '%g' | format(x.qty) }} sh{% else %}-{% endif %}</td>
+      <td class="st-{{ x.status }}">{{ {'submitted': 'Placed', 'rejected': 'Blocked', 'error': 'Failed', 'proposed': 'Proposed'}.get(x.status, x.status) }}</td>
+      <td class="why-cell">{{ x.reason }}
+        {% if x.article %}<br><a href="{{ x.article.url }}" target="_blank" rel="noopener">{{ x.article.headline }}</a>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<div class="empty">No decisions yet. The agent only trades when strong news lines up with its rules, so quiet days are normal.</div>{% endif %}
+</section>
 <section class="card" style="margin-bottom:14px">
   <h2>Recent moves</h2>
   {% if d.moves %}
@@ -143,7 +213,7 @@
     </tr>
     {% endfor %}
   </table></div>
-  {% else %}<div class="empty">No orders yet. Stockbot only collects and scores news right now; trading comes after the signal proves out.</div>{% endif %}
+  {% else %}<div class="empty">No orders yet.</div>{% endif %}
 </section>
 {% endif %}
 

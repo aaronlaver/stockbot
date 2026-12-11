@@ -160,3 +160,35 @@ class LogEvent(Base):
     logger: Mapped[str] = mapped_column(String(128))
     message: Mapped[str] = mapped_column(Text)
     detail: Mapped[str | None] = mapped_column(Text)  # traceback, if any
+
+
+class LLMUsage(Base):
+    """Tokens and dollars for every LLM call."""
+
+    __tablename__ = "llm_usage"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
+    purpose: Mapped[str] = mapped_column(String(16))  # score | agent | briefing
+    provider: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(64))
+    input_tokens: Mapped[int] = mapped_column(Integer)
+    output_tokens: Mapped[int] = mapped_column(Integer)
+    cost_usd: Mapped[float] = mapped_column(Float)
+
+
+class AgentRun(Base):
+    """One scheduled (or manual) agent run: a trading pass or the daily briefing."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (UniqueConstraint("kind", "slot"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(16))  # trade | briefing
+    slot: Mapped[str] = mapped_column(String(32))  # e.g. "2026-12-11 09:45", or "manual-<ts>"
+    started_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | ok | skipped | error
+    summary: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[dict | None] = mapped_column(JSONType)
+    model: Mapped[str | None] = mapped_column(String(64))
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)

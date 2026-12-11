@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from stockbot.scoring.prompt import DEFAULT_MAX_CONTENT_CHARS, SYSTEM_PROMPT, ScoringError, build_user_message
 from stockbot.scoring.schema import ArticleAssessment, ArticleInput, SymbolAssessment
+from stockbot.usage import TokenUsage
 
 
 class MistralScorer:
@@ -14,8 +15,10 @@ class MistralScorer:
         self.model_name = model
         self.max_content_chars = max_content_chars
         self._client = Mistral(api_key=api_key, timeout_ms=int(timeout * 1000))
+        self.last_usage: TokenUsage | None = None
 
     def assess(self, article: ArticleInput) -> list[SymbolAssessment]:
+        self.last_usage = None
         try:
             resp = self._client.chat.parse(
                 response_format=ArticleAssessment,
@@ -29,6 +32,8 @@ class MistralScorer:
             )
         except Exception as e:
             raise ScoringError(f"Mistral request failed: {e}") from e
+        if resp.usage:
+            self.last_usage = TokenUsage(resp.usage.prompt_tokens or 0, resp.usage.completion_tokens or 0)
         choice = (resp.choices or [None])[0]
         if choice is None or choice.message is None or choice.message.parsed is None:
             raise ScoringError("model returned no parseable output")

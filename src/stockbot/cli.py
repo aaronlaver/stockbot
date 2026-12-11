@@ -296,6 +296,80 @@ def web(
     uvicorn.run(create_app(s), host=host, port=port, log_level=s.log_level.lower())
 
 
+def _agent_parts(s: Settings):
+    from stockbot.agent import ClaudeAgentLLM
+    from stockbot.broker import AlpacaBroker
+
+    if not s.anthropic_api_key:
+        raise RuntimeError("ANTHROPIC_API_KEY must be set for the agent")
+    llm = ClaudeAgentLLM(s.anthropic_api_key, s.agent_model)
+    broker = (
+        AlpacaBroker(s.alpaca_api_key, s.alpaca_secret_key, paper=s.alpaca_paper)
+        if s.alpaca_api_key and s.alpaca_secret_key
+        else None
+    )
+    return llm, broker
+
+
+@app.command("agent")
+def agent_once(
+    kind: Annotated[str, typer.Argument(help="trade or briefing")] = "trade",
+) -> None:
+    """Run one agent pass right now (outside the schedule). Trades only if the market is open."""
+    from stockbot.agent import execute
+
+    if kind not in ("trade", "briefing"):
+        raise typer.BadParameter("kind must be trade or briefing")
+    s = get_settings()
+    _setup(s, "agent")
+    llm, broker = _agent_parts(s)
+    with session_scope(s.database_url) as session:
+        run = execute(session, s, broker, llm, kind, f"manual-{utcnow():%Y%m%d-%H%M%S}")
+        typer.echo(f"{run.status}: {run.summary}  (cost ${run.cost_usd:.4f})")
+        if kind == "briefing" and run.detail:
+            typer.echo("\n" + run.detail.get("body", ""))
+
+
+@app.command("agent-loop")
+def agent_loop(
+    check_every: Annotated[int, typer.Option(help="Seconds between schedule checks")] = 60,
+) -> None:
+    """Run the agent on its schedule (AGENT_TRADE_TIMES, AGENT_BRIEFING_TIME), forever."""
+    import signal
+    import threading
+
+    from stockbot.agent import done_slots, due_slots, execute
+    from stockbot.timeutil import NY
+
+    s = get_settings()
+    _setup(s, "agent")
+    if not s.agent_enabled:
+        log.info("AGENT_ENABLED is false; agent is idle")
+    llm, broker = _agent_parts(s)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    log.info("agent scheduled: trades at %s, briefing at %s (New York), model %s, budget $%.2f/month",
+             s.agent_trade_times, s.agent_briefing_time, s.agent_model, s.agent_monthly_budget_usd)
+
+    trading_days: dict = {}
+    while not stop.is_set():
+        if s.agent_enabled:
+            try:
+                now = utcnow()
+                day = now.astimezone(NY).date()
+                if day not in trading_days:
+                    trading_days.clear()
+                    trading_days[day] = broker.is_trading_day(day) if broker else day.weekday() < 5
+                with session_scope(s.database_url) as session:
+                    for kind, slot in due_slots(now, s, trading_days[day], done_slots(session, day)):
+                        execute(session, s, broker, llm, kind, slot)
+            except Exception:
+                log.exception("agent schedule check failed")
+        stop.wait(check_every)
+    log.info("agent stopped")
+
+
 @app.command()
 def status() -> None:
     """Counts of what's in the database."""

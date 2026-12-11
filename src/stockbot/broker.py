@@ -98,6 +98,13 @@ class Contributions:
     basis: str  # "deposits" (real transfers) or "starting balance" (paper accounts)
 
 
+@dataclass(frozen=True)
+class AssetInfo:
+    symbol: str
+    tradable: bool
+    fractionable: bool
+
+
 class Broker(Protocol):
     def account(self) -> AccountSummary: ...
     def holdings(self) -> list[Holding]: ...
@@ -105,6 +112,11 @@ class Broker(Protocol):
     def clock(self) -> MarketClock: ...
     def equity_history(self, period: str = "1M") -> list[EquityPoint]: ...
     def contributions(self) -> Contributions | None: ...
+    def asset(self, symbol: str) -> AssetInfo: ...
+    def is_trading_day(self, day) -> bool: ...
+    def place_order(
+        self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None
+    ) -> OrderRow: ...
 
 
 def _f(v) -> float:
@@ -232,3 +244,40 @@ class AlpacaBroker:
         if h.base_value_asof:
             since = ensure_utc(datetime.fromisoformat(str(h.base_value_asof)))
         return Contributions(float(h.base_value), since, "starting balance")
+
+    def asset(self, symbol: str) -> AssetInfo:
+        a = self._call(self._client.get_asset, symbol)
+        return AssetInfo(a.symbol, bool(a.tradable), bool(a.fractionable))
+
+    def is_trading_day(self, day) -> bool:
+        from alpaca.trading.requests import GetCalendarRequest
+
+        days = self._call(self._client.get_calendar, GetCalendarRequest(start=day, end=day))
+        return any(c.date == day for c in days)
+
+    def place_order(
+        self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None
+    ) -> OrderRow:
+        """Market order, good for the day. Buys by dollar amount, sells by share count."""
+        from alpaca.trading.enums import OrderSide, TimeInForce
+        from alpaca.trading.requests import MarketOrderRequest
+
+        if (notional is None) == (qty is None):
+            raise ValueError("give exactly one of notional or qty")
+        req = MarketOrderRequest(
+            symbol=symbol,
+            side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
+            time_in_force=TimeInForce.DAY,
+            client_order_id=client_order_id,
+            notional=round(notional, 2) if notional is not None else None,
+            qty=qty,
+        )
+        o = self._call(self._client.submit_order, req)
+        return OrderRow(
+            id=str(o.id), client_order_id=o.client_order_id or client_order_id, symbol=o.symbol or symbol,
+            side=_enum(o.side), qty=_opt(o.qty), notional=_opt(o.notional), filled_qty=_f(o.filled_qty),
+            filled_avg_price=_opt(o.filled_avg_price), status=_enum(o.status),
+            order_type=_enum(o.order_type or o.type),
+            submitted_at=ensure_utc(o.submitted_at) if o.submitted_at else None,
+            filled_at=ensure_utc(o.filled_at) if o.filled_at else None,
+        )

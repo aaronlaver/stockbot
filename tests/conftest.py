@@ -46,6 +46,8 @@ def make_item(id_: int, symbols=("AAPL",), created=None, updated=None, headline=
 
 class FakeScorer:
     model_name = "fake-model"
+    provider = "fake"
+    last_usage = None
 
     def __init__(self, sentiment: int = 2, fail: bool = False, extra_symbol: str | None = None):
         self.sentiment = sentiment
@@ -120,7 +122,9 @@ from stockbot.broker import AccountSummary, EquityPoint, Holding, MarketClock, O
 
 
 class FakeBroker:
-    def __init__(self, holdings=None, orders=None, fail=False):
+    def __init__(self, holdings=None, orders=None, fail=False, market_open=True):
+        self.market_open = market_open
+        self.placed = []
         self._holdings = holdings if holdings is not None else [
             Holding("NVDA", 2, 120.0, 138.0, 276.0, 240.0, 36.0, 0.15, 0.021),
             Holding("AAPL", 1, 230.0, 225.4, 225.4, 230.0, -4.6, -0.02, -0.004),
@@ -148,7 +152,18 @@ class FakeBroker:
 
     def clock(self):
         self._check()
-        return MarketClock(True, ny(2026, 12, 14, 9, 30), ny(2026, 12, 11, 16, 0))
+        return MarketClock(self.market_open, ny(2026, 12, 14, 9, 30), ny(2026, 12, 11, 16, 0))
+
+    def asset(self, symbol):
+        from stockbot.broker import AssetInfo
+        return AssetInfo(symbol, True, symbol != "BRK.A")
+
+    def is_trading_day(self, day):
+        return day.weekday() < 5
+
+    def place_order(self, symbol, side, client_order_id, notional=None, qty=None):
+        self.placed.append((symbol, side, notional, qty, client_order_id))
+        return make_order(symbol, side, client_order_id, filled=False)
 
     def contributions(self):
         self._check()

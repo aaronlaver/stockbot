@@ -7,6 +7,7 @@ import logging
 from typing import Protocol
 
 from stockbot.scoring.schema import ArticleInput, SymbolAssessment
+from stockbot.usage import TokenUsage
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +33,9 @@ class ScoringError(RuntimeError):
 
 
 class Scorer(Protocol):
+    provider: str
     model_name: str
+    last_usage: "TokenUsage | None"  # tokens used by the most recent assess() call
 
     def assess(self, article: ArticleInput) -> list[SymbolAssessment]: ...
 

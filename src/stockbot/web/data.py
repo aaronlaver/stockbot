@@ -18,7 +18,7 @@ from stockbot.broker import (
     MarketClock,
     OrderRow,
 )
-from stockbot.db.models import Article, Decision, ForwardReturn, Score, ScoreJob
+from stockbot.db.models import AgentRun, Article, Decision, ForwardReturn, Score, ScoreJob
 from stockbot.timeutil import ensure_utc, utcnow
 
 log = logging.getLogger(__name__)
@@ -72,6 +72,11 @@ class Dashboard:
     holding_news: list[Signal] = field(default_factory=list)
     top_signals: list[Signal] = field(default_factory=list)
     health: Health = field(default_factory=Health)
+    briefing: AgentRun | None = None
+    older_briefings: list[AgentRun] = field(default_factory=list)
+    last_trade_run: AgentRun | None = None
+    decisions: list[Decision] = field(default_factory=list)
+    spend: dict[str, float] = field(default_factory=dict)
 
     @property
     def total_unrealized(self) -> float:
@@ -209,6 +214,21 @@ def build_dashboard(session: Session, broker: Broker | None, now: datetime | Non
     d.holding_news = holding_news(session, [h.symbol for h in d.holdings])
     d.top_signals = top_signals(session)
     d.health = health(session, d.clock, now)
+
+    from stockbot.usage import spend_this_month
+
+    briefings = list(session.scalars(
+        select(AgentRun).where(AgentRun.kind == "briefing", AgentRun.status == "ok")
+        .order_by(AgentRun.started_at.desc()).limit(8)
+    ))
+    d.briefing, d.older_briefings = (briefings[0], briefings[1:]) if briefings else (None, [])
+    d.last_trade_run = session.scalars(
+        select(AgentRun).where(AgentRun.kind == "trade").order_by(AgentRun.started_at.desc()).limit(1)
+    ).first()
+    d.decisions = list(session.scalars(
+        select(Decision).where(Decision.created_at >= now - timedelta(days=7)).order_by(Decision.created_at.desc()).limit(30)
+    ))
+    d.spend = spend_this_month(session, now=now)
     return d
 
 

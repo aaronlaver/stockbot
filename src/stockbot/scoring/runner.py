@@ -19,6 +19,7 @@ from stockbot.db.models import Article, Score, ScoreJob
 from stockbot.scoring.prompt import Scorer, reconcile
 from stockbot.scoring.schema import PROMPT_VERSION, ArticleInput
 from stockbot.timeutil import ensure_utc, utcnow
+from stockbot import usage as llm_usage
 
 log = logging.getLogger(__name__)
 
@@ -82,6 +83,13 @@ def _claim(session: Session, article_id: int, prompt_version: str, max_attempts:
     return job
 
 
+def _record_usage(session: Session, scorer: Scorer) -> None:
+    llm_usage.record(
+        session, "score", getattr(scorer, "provider", "unknown"), scorer.model_name,
+        getattr(scorer, "last_usage", None),
+    )
+
+
 def _finish(session: Session, job: ScoreJob, status: str, error: str | None) -> str:
     job.status, job.last_error = status, error
     session.commit()
@@ -122,8 +130,11 @@ def score_article(
         if not assessments:
             raise RuntimeError("model returned no usable assessments")
     except Exception as e:
+        _record_usage(session, scorer)
         log.warning("scoring failed for article %s (attempt %d): %s", article.id, job.attempts, e)
         return _finish(session, job, "failed", str(e)[:2000])
+
+    _record_usage(session, scorer)
 
     # Replace any partial results from an earlier attempt
     session.execute(

@@ -69,6 +69,14 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Claude agent: trading passes and the daily briefing on a schedule (paper account only)
+  agent:
+    <<: *app
+    command: ["stockbot", "agent-loop"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   # Dashboard at http://localhost:8050 (bound to this machine only)
   web:
     <<: *app

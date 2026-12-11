@@ -36,6 +36,7 @@ docker compose logs -f
 | service | what it does |
 |---|---|
 | `postgis` | PostGIS 17, data in `/home/geoace/pg_data`, port 5434 on localhost only |
+| `agent` | Claude trading passes and the daily briefing, on a schedule |
 | `web` | dashboard at http://localhost:8050 |
 | `migrate` | waits for the database to be healthy, applies migrations, exits |
 | `stream` | live news websocket, stores and scores articles as they arrive |
@@ -62,6 +63,42 @@ docker compose run --rm scheduler stockbot report --horizon 1d --csv exports/1d.
 
 **Backups**: `scripts/backup.sh` writes a compressed `pg_dump` to `backups/` and keeps the
 last 14. Run it nightly from cron, and point your off-machine backup at that folder.
+
+## Agent
+
+A Claude agent (`agent` container, Sonnet 5.5 by default) does two jobs on trading days:
+
+- **Trading passes** at 9:45 AM, 12:30 PM, and 3:30 PM ET. It sees your account, holdings,
+  the last day's strong news signals, its own recent decisions, and the signals' track record
+  so far, then returns a trade plan. Each trade must cite the articles behind it.
+- **Daily briefing** at 4:20 PM ET: a short plain-English note on how the account did and why.
+
+**Code enforces the limits, not the model.** Every proposed trade goes through `agent/risk.py`:
+
+- Paper account only (live accounts are refused).
+- Market must be open.
+- Long only, and sells only shares you hold.
+- Each trade has to cite a real article about that stock.
+- Size limits per order (10% of the account) and per stock (20%), and a 5% cash reserve.
+- At most 3 trades per run and 6 per day.
+- No buying back something sold the same day, or selling something bought the same day.
+
+Oversized buys get cut down; everything else gets blocked with a reason. Every decision,
+placed or blocked, shows on the dashboard with its reasoning and source article.
+
+**Spend.** Every LLM call is logged with its token count and cost. The agent stops for the
+month when agent plus briefing spend hits `AGENT_MONTHLY_BUDGET_USD` ($5 default). The
+dashboard shows agent spend against the budget, plus scoring spend and the total.
+
+**Running it by hand** (outside the schedule):
+
+```bash
+docker compose run --rm agent stockbot agent trade      # one trading pass (market must be open)
+docker compose run --rm agent stockbot agent briefing   # write a briefing now
+```
+
+Tip: Alpaca paper accounts start with $100,000 by default. To mirror a small real account,
+reset the paper account in the Alpaca dashboard with a starting balance like $200.
 
 ## Dashboard
 

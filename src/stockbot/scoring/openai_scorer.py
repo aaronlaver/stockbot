@@ -9,6 +9,7 @@ from stockbot.scoring.prompt import (  # noqa: F401  (re-exported for older impo
     reconcile,
 )
 from stockbot.scoring.schema import ArticleAssessment, ArticleInput, SymbolAssessment
+from stockbot.usage import TokenUsage
 
 
 class OpenAIScorer:
@@ -21,8 +22,10 @@ class OpenAIScorer:
         self.model_name = model
         self.max_content_chars = max_content_chars
         self._client = OpenAI(api_key=api_key, timeout=timeout, max_retries=3)
+        self.last_usage: TokenUsage | None = None
 
     def assess(self, article: ArticleInput) -> list[SymbolAssessment]:
+        self.last_usage = None
         try:
             response = self._client.responses.parse(
                 model=self.model_name,
@@ -34,6 +37,8 @@ class OpenAIScorer:
             )
         except Exception as e:
             raise ScoringError(f"OpenAI request failed: {e}") from e
+        if response.usage:
+            self.last_usage = TokenUsage(response.usage.input_tokens, response.usage.output_tokens)
         parsed = response.output_parsed
         if parsed is None:
             raise ScoringError("model returned no parseable output (refusal or truncation)")

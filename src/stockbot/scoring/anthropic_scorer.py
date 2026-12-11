@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from stockbot.scoring.prompt import DEFAULT_MAX_CONTENT_CHARS, SYSTEM_PROMPT, ScoringError, build_user_message
 from stockbot.scoring.schema import ArticleAssessment, ArticleInput, SymbolAssessment
+from stockbot.usage import TokenUsage
 
 
 class AnthropicScorer:
@@ -14,8 +15,10 @@ class AnthropicScorer:
         self.model_name = model
         self.max_content_chars = max_content_chars
         self._client = Anthropic(api_key=api_key, timeout=timeout, max_retries=3)
+        self.last_usage: TokenUsage | None = None
 
     def assess(self, article: ArticleInput) -> list[SymbolAssessment]:
+        self.last_usage = None
         try:
             msg = self._client.messages.parse(
                 model=self.model_name,
@@ -26,6 +29,8 @@ class AnthropicScorer:
             )
         except Exception as e:
             raise ScoringError(f"Anthropic request failed: {e}") from e
+        if msg.usage:
+            self.last_usage = TokenUsage(msg.usage.input_tokens, msg.usage.output_tokens)
         if msg.stop_reason == "max_tokens":
             raise ScoringError("response was cut off (max_tokens)")
         if msg.parsed_output is None:
