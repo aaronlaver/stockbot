@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
+<title>stockbot · {{ title }}</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #fff; --ink: #1c2330; --muted: #6b7484; --line: #e4e7ec;
+    --up: #0f8a5f; --up-bg: #e6f5ee; --down: #c2362f; --down-bg: #fbeceb; --accent: #2f5bd3;
+    --warn-bg: #fff6e0; --warn-ink: #7a5300;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b; --card: #1a1f27; --ink: #e6e9ef; --muted: #8b94a5; --line: #2a313c;
+      --up: #3ccf91; --up-bg: #15302a; --down: #ff6b62; --down-bg: #3a1d1d; --accent: #7aa2ff;
+      --warn-bg: #3a2f12; --warn-ink: #f3cd6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 20px 40px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+  header h1 { font-size: 20px; margin: 0 8px 0 0; letter-spacing: -0.2px; }
+  nav { display: flex; gap: 4px; }
+  nav a { color: var(--muted); padding: 5px 12px; border-radius: 7px; font-weight: 500; }
+  nav a:hover { background: var(--line); text-decoration: none; }
+  nav a.active { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+  nav .count { background: var(--down); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; margin-left: 4px; }
+  .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
+  .badge.paper { background: #e8eefc; color: #2f5bd3; }
+  .badge.live { background: var(--down-bg); color: var(--down); font-weight: 600; }
+  .badge.open { background: var(--up-bg); color: var(--up); }
+  header .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .banner { background: var(--warn-bg); color: var(--warn-ink); padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
+  .grid { display: grid; gap: 14px; }
+  .kpis { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
+  .two { grid-template-columns: 3fr 2fr; margin-bottom: 14px; }
+  .half { grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
+  @media (max-width: 900px) { .kpis { grid-template-columns: 1fr 1fr; } .two, .half { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .kpi .label { color: var(--muted); font-size: 12px; }
+  .kpi .value { font-size: 24px; font-weight: 600; letter-spacing: -0.4px; margin-top: 2px; }
+  .kpi .sub { font-size: 13px; margin-top: 2px; }
+  .up { color: var(--up); } .down { color: var(--down); } .flat, .muted { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sym { font-weight: 600; }
+  .pill { display: inline-block; min-width: 34px; text-align: center; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 6px; }
+  .pill.up { background: var(--up-bg); } .pill.down { background: var(--down-bg); } .pill.flat { background: var(--line); }
+  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; margin-left: 4px; white-space: nowrap; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .empty { color: var(--muted); padding: 12px 0; }
+  .scroll { overflow-x: auto; }
+  {% block style %}{% endblock %}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>stockbot</h1>
+  <nav>
+    <a href="/" class="{{ 'active' if tab == 'dashboard' }}">Dashboard</a>
+    <a href="/logs" class="{{ 'active' if tab == 'logs' }}">Logs{% if errors_24h %}<span class="count" title="Errors in the last 24 hours">{{ errors_24h }}</span>{% endif %}</a>
+  </nav>
+  {% block header_extra %}{% endblock %}
+  <span class="meta">Updated {{ now | local('%-I:%M:%S %p') }}{% if refresh %} · refreshes every {{ 'minute' if refresh == 60 else refresh ~ 's' }}{% endif %}</span>
+</header>
+{% block content %}{% endblock %}
+</div>
+</body>
+</html>

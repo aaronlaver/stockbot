@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from stockbot.broker import (
     AccountSummary,
     Broker,
+    Contributions,
     EquityPoint,
     Holding,
     MarketClock,
@@ -61,6 +62,7 @@ class Dashboard:
     generated_at: datetime
     broker_error: str | None = None
     account: AccountSummary | None = None
+    contributions: Contributions | None = None
     clock: MarketClock | None = None
     holdings: list[Holding] = field(default_factory=list)
     gainers: list[Holding] = field(default_factory=list)
@@ -78,6 +80,17 @@ class Dashboard:
     @property
     def total_cost(self) -> float:
         return sum(h.cost_basis for h in self.holdings)
+
+    @property
+    def all_time_pl(self) -> float | None:
+        if not (self.account and self.contributions and self.contributions.amount > 0):
+            return None
+        return self.account.equity - self.contributions.amount
+
+    @property
+    def all_time_pct(self) -> float | None:
+        pl = self.all_time_pl
+        return None if pl is None else pl / self.contributions.amount
 
 
 def _signals(session: Session, stmt) -> list[Signal]:
@@ -177,6 +190,12 @@ def build_dashboard(session: Session, broker: Broker | None, now: datetime | Non
             d.broker_error = str(e)
             orders = []
 
+        if d.account is not None:
+            try:
+                d.contributions = broker.contributions()
+            except Exception as e:  # not worth failing the page over
+                log.warning("could not load deposits for all-time gain/loss: %s", e)
+
         ids = [o.client_order_id for o in orders if o.by_bot]
         decisions = (
             {x.client_order_id: x for x in session.scalars(select(Decision).where(Decision.client_order_id.in_(ids)))}
@@ -205,3 +224,41 @@ def equity_svg_path(points: list[EquityPoint], width: int = 640, height: int = 1
         (pad + i * step, pad + (height - 2 * pad) * (1 - (v - lo) / span)) for i, v in enumerate(vals)
     ]
     return "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+
+
+LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40}
+
+
+@dataclass
+class LogPage:
+    rows: list
+    services: list[str]
+    level: str
+    service: str
+    q: str
+    limit: int
+    errors_24h: int
+
+
+def errors_last_24h(session: Session) -> int:
+    from stockbot.db.models import LogEvent
+
+    since = utcnow() - timedelta(hours=24)
+    return session.scalar(
+        select(func.count()).select_from(LogEvent).where(LogEvent.levelno >= 40, LogEvent.ts >= since)
+    ) or 0
+
+
+def load_logs(session: Session, level: str = "info", service: str = "", q: str = "", limit: int = 200) -> LogPage:
+    from stockbot.db.models import LogEvent
+
+    level = level if level in LEVELS else "info"
+    limit = max(1, min(limit, 1000))
+    stmt = select(LogEvent).where(LogEvent.levelno >= LEVELS[level])
+    if service:
+        stmt = stmt.where(LogEvent.service == service)
+    if q:
+        stmt = stmt.where(LogEvent.message.ilike(f"%{q}%"))
+    rows = list(session.scalars(stmt.order_by(LogEvent.ts.desc(), LogEvent.id.desc()).limit(limit)))
+    services = sorted(session.scalars(select(LogEvent.service).distinct()))
+    return LogPage(rows, services, level, service, q, limit, errors_last_24h(session))

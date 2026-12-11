@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # Dashboard. If set, the browser asks for this password (any username).
     web_password: str = ""
     log_level: str = "INFO"
+    # What gets copied into the database for the dashboard's Logs tab
+    db_log_level: str = "INFO"
+    log_retention_days: int = Field(default=14, ge=1)
 
     def require_alpaca(self) -> None:
         if not (self.alpaca_api_key and self.alpaca_secret_key):

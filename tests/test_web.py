@@ -80,3 +80,48 @@ def test_password(db_url):
     assert c.get("/healthz").status_code == 200
     good = base64.b64encode(b"me:hunter2").decode()
     assert c.get("/", headers={"Authorization": f"Basic {good}"}).status_code == 200
+
+
+def test_all_time_gain_loss(session):
+    from stockbot.broker import Contributions
+
+    class B(FakeBroker):
+        def contributions(self):
+            return Contributions(900.0, None, "deposits")
+
+    d = build_dashboard(session, B())
+    assert d.all_time_pl == 105.0 and round(d.all_time_pct, 4) == 0.1167
+
+
+def test_logs_captured_and_shown(db_url):
+    import logging
+
+    from stockbot.dblog import DatabaseLogHandler, prune_logs
+
+    lg = logging.getLogger("stockbot.test")
+    h = DatabaseLogHandler(db_url, "scheduler")
+    lg.addHandler(h)
+    lg.setLevel(logging.INFO)
+    try:
+        lg.info("ingest: 12 new, 0 updated")
+        try:
+            raise ValueError("bad thing")
+        except ValueError:
+            lg.exception("cycle failed; will retry next interval")
+        logging.getLogger("sqlalchemy.engine").addHandler(h)
+        logging.getLogger("sqlalchemy.engine").warning("should be skipped")
+    finally:
+        lg.removeHandler(h)
+        logging.getLogger("sqlalchemy.engine").removeHandler(h)
+
+    c = _client(db_url, None)
+    r = c.get("/logs")
+    assert r.status_code == 200
+    assert "ingest: 12 new" in r.text and "ValueError: bad thing" in r.text
+    assert "should be skipped" not in r.text
+    assert '<span class="count"' in r.text  # error badge in the nav
+
+    errors_only = c.get("/logs", params={"level": "error"}).text
+    assert "cycle failed" in errors_only and "ingest: 12 new" not in errors_only
+    assert "ingest" in c.get("/logs", params={"q": "INGEST"}).text
+    assert prune_logs(db_url, keep_days=1) == 0

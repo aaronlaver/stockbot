@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block style %}
+  form.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  form.filters select, form.filters input { font: inherit; color: var(--ink); background: var(--card);
+    border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; }
+  form.filters input[type=search] { min-width: 240px; }
+  form.filters button { font: inherit; border: 0; border-radius: 7px; padding: 6px 14px; background: var(--accent); color: #fff; cursor: pointer; }
+  .log td { font-size: 13px; padding: 6px 8px; }
+  .log td.ts { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .log td.msg { word-break: break-word; }
+  .lvl { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: var(--line); }
+  .lvl.WARNING { background: var(--warn-bg); color: var(--warn-ink); }
+  .lvl.ERROR, .lvl.CRITICAL { background: var(--down-bg); color: var(--down); }
+  tr.ERROR td, tr.CRITICAL td { background: color-mix(in srgb, var(--down-bg) 45%, transparent); }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; margin-top: 4px; }
+  pre { white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 8px; border-radius: 6px; margin: 6px 0 0; }
+  .svc { color: var(--muted); font-size: 12px; white-space: nowrap; }
+{% endblock %}
+{% block content %}
+<section class="card">
+  <form class="filters" method="get" action="/logs">
+    <select name="level">
+      {% for lv in ['info', 'warning', 'error', 'debug'] %}
+        <option value="{{ lv }}" {{ 'selected' if p.level == lv }}>{{ lv | capitalize }}{{ ' and up' if lv != 'error' }}</option>
+      {% endfor %}
+    </select>
+    <select name="service">
+      <option value="">All services</option>
+      {% for svc in p.services %}<option value="{{ svc }}" {{ 'selected' if p.service == svc }}>{{ svc }}</option>{% endfor %}
+    </select>
+    <input type="search" name="q" value="{{ p.q }}" placeholder="Search messages">
+    <select name="limit">
+      {% for n in [100, 200, 500, 1000] %}<option value="{{ n }}" {{ 'selected' if p.limit == n }}>{{ n }} lines</option>{% endfor %}
+    </select>
+    <button type="submit">Filter</button>
+    <span class="muted" style="margin-left:auto;font-size:12px">{{ p.rows | length }} shown · newest first · kept {{ retention }} days</span>
+  </form>
+  {% if p.rows %}
+  <div class="scroll"><table class="log">
+    <tr><th>Time</th><th>Level</th><th>Service</th><th>Message</th></tr>
+    {% for r in p.rows %}
+    <tr class="{{ r.level }}">
+      <td class="ts">{{ r.ts | local('%b %-d %-I:%M:%S %p') }}</td>
+      <td><span class="lvl {{ r.level }}">{{ r.level }}</span></td>
+      <td class="svc">{{ r.service }}</td>
+      <td class="msg">{{ r.message }}
+        {% if r.detail %}<details><summary>Details</summary><pre>{{ r.detail }}</pre></details>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}
+    <div class="empty">No log lines match. Logs appear here once the stream and scheduler containers start.</div>
+  {% endif %}
+</section>
+{% endblock %}

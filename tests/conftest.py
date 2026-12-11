@@ -150,6 +150,10 @@ class FakeBroker:
         self._check()
         return MarketClock(True, ny(2026, 12, 14, 9, 30), ny(2026, 12, 11, 16, 0))
 
+    def contributions(self):
+        self._check()
+        return None
+
     def equity_history(self, period="1M"):
         self._check()
         return [EquityPoint(ny(2026, 11, d, 16, 0), 1000 + d) for d in range(10, 30)]

@@ -67,8 +67,9 @@ last 14. Run it nightly from cron, and point your off-machine backup at that fol
 
 Open http://localhost:8050 on the machine running the containers. It refreshes every minute and shows:
 
-- **Account**: value, today's change, invested amount, unrealized gain/loss, cash. A badge
-  shows whether it's the paper account or live money, and whether the market is open.
+- **Account**: value and today's change; all-time gain/loss (account value minus what you've
+  deposited, or minus the starting balance on a paper account); gain/loss on what you hold now;
+  cash. A badge shows paper vs. live money and whether the market is open.
 - **Leaderboard**: your holdings with the biggest gains and losses, plus today's move.
 - **Holdings**: shares, average cost, price, value, and gain/loss for each position.
 - **Recent moves**: the last 50 orders. Orders the bot places show the reason, the sentiment
@@ -78,6 +79,12 @@ Open http://localhost:8050 on the machine running the containers. It refreshes e
 - **Strongest signals**: the most positive and negative primary news from the last 48 hours.
 - **Bot health**: article counts, when the last article arrived and was scored, and warnings
   if the stream looks stalled or scoring is failing.
+
+The **Logs** tab shows log lines from every container (stream, scheduler, web), newest first,
+with filters for level, service, and text. Errors are highlighted with the traceback behind a
+"Details" toggle, and the tab shows a red count when there have been errors in the last 24
+hours. Logs are kept 14 days (`LOG_RETENTION_DAYS`). Full output is still in
+`docker compose logs`.
 
 The port is bound to localhost. To reach it from another machine, use an SSH tunnel
 (`ssh -L 8050:localhost:8050 you@host`) rather than opening the port. Set `WEB_PASSWORD` in

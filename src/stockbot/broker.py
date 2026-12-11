@@ -89,12 +89,22 @@ class EquityPoint:
     equity: float
 
 
+@dataclass(frozen=True)
+class Contributions:
+    """Money you put in (minus money taken out), used to work out all-time gain/loss."""
+
+    amount: float
+    since: datetime | None
+    basis: str  # "deposits" (real transfers) or "starting balance" (paper accounts)
+
+
 class Broker(Protocol):
     def account(self) -> AccountSummary: ...
     def holdings(self) -> list[Holding]: ...
     def orders(self, limit: int = 50) -> list[OrderRow]: ...
     def clock(self) -> MarketClock: ...
     def equity_history(self, period: str = "1M") -> list[EquityPoint]: ...
+    def contributions(self) -> Contributions | None: ...
 
 
 def _f(v) -> float:
@@ -190,3 +200,35 @@ class AlpacaBroker:
             for ts, eq in zip(h.timestamp or [], h.equity or [])
             if eq is not None
         ]
+
+    def contributions(self) -> Contributions | None:
+        """Net deposits from account activity. Paper accounts have none, so fall back to the
+        account's first recorded value."""
+        rows: list[dict] = []
+        token = None
+        for _ in range(20):  # 2,000 transfers is plenty
+            params = {"activity_types": "CSD,CSW,JNLC", "page_size": 100, "direction": "asc"}
+            if token:
+                params["page_token"] = token
+            page = self._call(self._client.get, "/account/activities", params) or []
+            rows.extend(page)
+            if len(page) < 100:
+                break
+            token = page[-1].get("id")
+        if rows:
+            amount = sum(_f(r.get("net_amount")) for r in rows)
+            first = rows[0].get("date") or rows[0].get("transaction_time")
+            since = None
+            if first:
+                since = ensure_utc(datetime.fromisoformat(str(first).replace("Z", "+00:00")))
+            return Contributions(amount, since, "deposits")
+
+        from alpaca.trading.requests import GetPortfolioHistoryRequest
+
+        h = self._call(self._client.get_portfolio_history, GetPortfolioHistoryRequest(period="all"))
+        if not h.base_value:
+            return None
+        since = None
+        if h.base_value_asof:
+            since = ensure_utc(datetime.fromisoformat(str(h.base_value_asof)))
+        return Contributions(float(h.base_value), since, "starting balance")

@@ -13,7 +13,7 @@ from stockbot.broker import AlpacaBroker, Broker
 from stockbot.config import Settings, get_settings
 from stockbot.db import session_scope
 from stockbot.timeutil import NY, ensure_utc, utcnow
-from stockbot.web.data import build_dashboard, equity_svg_path
+from stockbot.web.data import build_dashboard, equity_svg_path, errors_last_24h, load_logs
 
 TEMPLATES = Path(__file__).parent / "templates"
 
@@ -87,10 +87,33 @@ def create_app(settings: Settings | None = None, broker: Broker | None = None) -
                 request,
                 "dashboard.html",
                 {
+                    "title": "Dashboard",
+                    "tab": "dashboard",
+                    "refresh": 60,
                     "d": d,
                     "equity_path": equity_svg_path(d.equity),
                     "model": settings.scorer_model,
                     "now": utcnow(),
+                    "errors_24h": errors_last_24h(session),
+                },
+            )
+
+    @app.get("/logs", response_class=HTMLResponse)
+    def logs(request: Request, level: str = "info", service: str = "", q: str = "", limit: int = 200):
+        with session_scope(settings.database_url) as session:
+            page = load_logs(session, level, service, q.strip(), limit)
+            return templates.TemplateResponse(
+                request,
+                "logs.html",
+                {
+                    "title": "Logs",
+                    "tab": "logs",
+                    # Don't auto-refresh while someone is filtering or reading a traceback
+                    "refresh": 30 if not (q or service or level != "info") else None,
+                    "p": page,
+                    "now": utcnow(),
+                    "errors_24h": page.errors_24h,
+                    "retention": settings.log_retention_days,
                 },
             )
 

@@ -144,3 +144,19 @@ class Decision(Base):
 
     article: Mapped[Article | None] = relationship(lazy="joined")
     score: Mapped[Score | None] = relationship(lazy="joined")
+
+
+class LogEvent(Base):
+    """Application log lines from every container, so the dashboard can show them."""
+
+    __tablename__ = "logs"
+    __table_args__ = (Index("ix_logs_service_ts", "service", "ts"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
+    levelno: Mapped[int] = mapped_column(Integer, index=True)
+    level: Mapped[str] = mapped_column(String(10))
+    service: Mapped[str] = mapped_column(String(32))
+    logger: Mapped[str] = mapped_column(String(128))
+    message: Mapped[str] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)  # traceback, if any

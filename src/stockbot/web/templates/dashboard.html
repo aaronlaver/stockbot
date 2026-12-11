@@ -1,56 +1,5 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="60">
-<title>stockbot</title>
-<style>
-  :root {
-    --bg: #f5f6f8; --card: #fff; --ink: #1c2330; --muted: #6b7484; --line: #e4e7ec;
-    --up: #0f8a5f; --up-bg: #e6f5ee; --down: #c2362f; --down-bg: #fbeceb; --accent: #2f5bd3;
-    --warn-bg: #fff6e0; --warn-ink: #7a5300;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #12151b; --card: #1a1f27; --ink: #e6e9ef; --muted: #8b94a5; --line: #2a313c;
-      --up: #3ccf91; --up-bg: #15302a; --down: #ff6b62; --down-bg: #3a1d1d; --accent: #7aa2ff;
-      --warn-bg: #3a2f12; --warn-ink: #f3cd6b;
-    }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 20px 40px; }
-  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
-  header h1 { font-size: 20px; margin: 0; letter-spacing: -0.2px; }
-  .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
-  .badge.paper { background: #e8eefc; color: #2f5bd3; }
-  .badge.live { background: var(--down-bg); color: var(--down); font-weight: 600; }
-  .badge.open { background: var(--up-bg); color: var(--up); }
-  header .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
-  .banner { background: var(--warn-bg); color: var(--warn-ink); padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
-  .grid { display: grid; gap: 14px; }
-  .kpis { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
-  .two { grid-template-columns: 3fr 2fr; margin-bottom: 14px; }
-  .half { grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
-  @media (max-width: 900px) { .kpis { grid-template-columns: 1fr 1fr; } .two, .half { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
-  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
-  .kpi .label { color: var(--muted); font-size: 12px; }
-  .kpi .value { font-size: 24px; font-weight: 600; letter-spacing: -0.4px; margin-top: 2px; }
-  .kpi .sub { font-size: 13px; margin-top: 2px; }
-  .up { color: var(--up); } .down { color: var(--down); } .flat, .muted { color: var(--muted); }
-  table { width: 100%; border-collapse: collapse; }
-  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  tr:last-child td { border-bottom: 0; }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .sym { font-weight: 600; }
-  .pill { display: inline-block; min-width: 34px; text-align: center; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 6px; }
-  .pill.up { background: var(--up-bg); } .pill.down { background: var(--down-bg); } .pill.flat { background: var(--line); }
-  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; margin-left: 4px; white-space: nowrap; }
-  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+{% extends "base.html" %}
+{% block style %}
   .board-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
   .board-row:last-child { border-bottom: 0; }
   .board-row .sym { width: 60px; } .board-row .grow { flex: 1; color: var(--muted); font-size: 12px; }
@@ -65,13 +14,8 @@
   .health div span { display: block; color: var(--muted); font-size: 12px; }
   svg .line { fill: none; stroke: var(--accent); stroke-width: 2; }
   .scroll { overflow-x: auto; }
-</style>
-</head>
-<body>
-<div class="wrap">
-
-<header>
-  <h1>stockbot</h1>
+{% endblock %}
+{% block header_extra %}
   {% if d.account %}
     <span class="badge {{ 'paper' if d.account.paper else 'live' }}">{{ 'Paper account' if d.account.paper else 'LIVE MONEY' }}</span>
   {% endif %}
@@ -82,8 +26,8 @@
       <span class="badge">Market closed · opens {{ d.clock.next_open | local('%a %-I:%M %p') }}</span>
     {% endif %}
   {% endif %}
-  <span class="meta">Updated {{ d.generated_at | local('%-I:%M:%S %p') }} · refreshes every minute</span>
-</header>
+{% endblock %}
+{% block content %}
 
 {% if d.broker_error %}<div class="banner">{{ d.broker_error }}</div>{% endif %}
 {% for w in d.health.warnings %}<div class="banner">{{ w }}</div>{% endfor %}
@@ -96,14 +40,21 @@
     <div class="sub {{ d.account.day_change | tone }}">{{ d.account.day_change | money(true) }} ({{ d.account.day_change_pct | pct }}) today</div>
   </div>
   <div class="card kpi">
-    <div class="label">Invested</div>
-    <div class="value">{{ d.account.positions_value | money }}</div>
-    <div class="sub muted">{{ d.holdings | length }} holding{{ '' if d.holdings | length == 1 else 's' }}</div>
+    <div class="label">All-time gain/loss</div>
+    {% if d.all_time_pl is not none %}
+      <div class="value {{ d.all_time_pl | tone }}">{{ d.all_time_pl | money(true) }}</div>
+      <div class="sub {{ d.all_time_pl | tone }}">{{ d.all_time_pct | pct }}
+        <span class="muted">on {{ d.contributions.amount | money }} {{ 'deposited' if d.contributions.basis == 'deposits' else 'starting balance' }}{% if d.contributions.since %} since {{ d.contributions.since | local('%b %Y') }}{% endif %}</span></div>
+    {% else %}
+      <div class="value muted">-</div>
+      <div class="sub muted">Needs deposit history from Alpaca</div>
+    {% endif %}
   </div>
   <div class="card kpi">
-    <div class="label">Unrealized gain/loss</div>
+    <div class="label">Open positions gain/loss</div>
     <div class="value {{ d.total_unrealized | tone }}">{{ d.total_unrealized | money(true) }}</div>
-    <div class="sub {{ d.total_unrealized | tone }}">{{ (d.total_unrealized / d.total_cost) | pct if d.total_cost else '-' }} on cost</div>
+    <div class="sub {{ d.total_unrealized | tone }}">{{ (d.total_unrealized / d.total_cost) | pct if d.total_cost else '-' }}
+      <span class="muted">on {{ d.total_cost | money }} in {{ d.holdings | length }} holding{{ '' if d.holdings | length == 1 else 's' }}</span></div>
   </div>
   <div class="card kpi">
     <div class="label">Cash</div>
@@ -222,6 +173,4 @@
   </div>
 </section>
 
-</div>
-</body>
-</html>
+{% endblock %}

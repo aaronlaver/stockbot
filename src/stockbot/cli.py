@@ -17,13 +17,18 @@ app = typer.Typer(help="stockbot: news in, scores out, and proof of whether the 
 log = logging.getLogger("stockbot")
 
 
-def _setup(settings: Settings) -> None:
+def _setup(settings: Settings, service: str = "cli") -> None:
     logging.basicConfig(
         level=settings.log_level.upper(),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
     for noisy in ("httpx", "httpcore", "urllib3", "websockets"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    from stockbot.dblog import DatabaseLogHandler
+
+    root = logging.getLogger()
+    if not any(isinstance(h, DatabaseLogHandler) for h in root.handlers):
+        root.addHandler(DatabaseLogHandler(settings.database_url, service, settings.db_log_level.upper()))
 
 
 def _symbols(value: Optional[str]) -> list[str] | None:
@@ -78,7 +83,7 @@ def _ingest_range(s: Settings, start: datetime, end: datetime, symbols: list[str
 def init_db() -> None:
     """Create or upgrade the database schema."""
     s = get_settings()
-    _setup(s)
+    _setup(s, "migrate")
     migrate(s.database_url)
     typer.echo("Database is at the latest schema.")
 
@@ -160,7 +165,7 @@ def run(
 ) -> None:
     """One full cycle: ingest new news, score it, evaluate. Safe to run from cron."""
     s = get_settings()
-    _setup(s)
+    _setup(s, "scheduler")
     _cycle(s, first_run_days, score_limit, eval_limit)
 
 
@@ -176,7 +181,7 @@ def loop(
     import threading
 
     s = get_settings()
-    _setup(s)
+    _setup(s, "scheduler")
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
@@ -227,18 +232,24 @@ def _cycle(s: Settings, first_run_days: int, score_limit: int, eval_limit: int) 
     # Overlap by an hour so articles Alpaca publishes late or updates are picked up
     start = latest - timedelta(hours=1) if latest else now - timedelta(days=first_run_days)
     new, upd = _ingest_range(s, start, now, None)
-    typer.echo(f"Ingest: {new} new, {upd} updated.")
+    log.info("ingest: %d new, %d updated", new, upd)
 
     with session_scope(s.database_url) as session:
         stats = run_scoring(session, _scorer(s), s.max_symbols_per_article, s.max_score_attempts, score_limit)
-    typer.echo(
-        f"Score: {stats.scored} scored, {stats.failed} failed, {stats.skipped} skipped, "
-        f"{stats.busy} handled by another process."
+    log.info(
+        "score: %d scored, %d failed, %d skipped, %d handled by another process",
+        stats.scored, stats.failed, stats.skipped, stats.busy,
     )
 
     with session_scope(s.database_url) as session:
         n = run_evaluation(session, _prices(s), s.benchmark_symbol, eval_limit)
-    typer.echo(f"Evaluate: {n} forward-return rows written.")
+    log.info("evaluate: %d forward-return rows written", n)
+
+    from stockbot.dblog import prune_logs
+
+    pruned = prune_logs(s.database_url, s.log_retention_days)
+    if pruned:
+        log.info("pruned %d log lines older than %d days", pruned, s.log_retention_days)
 
 
 @app.command()
@@ -251,7 +262,7 @@ def stream(
     from stockbot.scoring import score_article
 
     s = get_settings()
-    _setup(s)
+    _setup(s, "stream")
     source = _news_source(s)
     scorer = _scorer(s) if score_live else None
 
@@ -280,7 +291,7 @@ def web(
     from stockbot.web.app import create_app
 
     s = get_settings()
-    _setup(s)
+    _setup(s, "web")
     uvicorn.run(create_app(s), host=host, port=port, log_level=s.log_level.lower())
 
 
