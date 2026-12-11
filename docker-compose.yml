@@ -74,7 +74,7 @@ services:
     <<: *app
     command: ["stockbot", "web", "--port", "8000"]
     ports:
-      - "127.0.0.1:${WEB_PORT:-8050}:8000"
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8050}:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully
