@@ -1,0 +1,121 @@
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+from stockbot.timeutil import utcnow
+
+JSONType = JSON().with_variant(JSONB(), "postgresql")
+# BIGINT on Postgres, INTEGER on SQLite (so SQLite autoincrement still works)
+BigIntPK = BigInteger().with_variant(Integer(), "sqlite")
+TZ = DateTime(timezone=True)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Article(Base):
+    """One news article as delivered by the Alpaca (Benzinga) news feed."""
+
+    __tablename__ = "articles"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    source: Mapped[str] = mapped_column(String(64))
+    headline: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    content: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str | None] = mapped_column(Text)
+    author: Mapped[str | None] = mapped_column(String(256))
+    created_at: Mapped[datetime] = mapped_column(TZ, index=True)
+    updated_at: Mapped[datetime] = mapped_column(TZ)
+    ingested_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+    raw: Mapped[dict] = mapped_column(JSONType, default=dict)
+
+    symbols: Mapped[list["ArticleSymbol"]] = relationship(
+        back_populates="article", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+    @property
+    def symbol_list(self) -> list[str]:
+        return sorted(s.symbol for s in self.symbols)
+
+
+class ArticleSymbol(Base):
+    __tablename__ = "article_symbols"
+
+    article_id: Mapped[int] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True
+    )
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True, index=True)
+
+    article: Mapped[Article] = relationship(back_populates="symbols")
+
+
+class ScoreJob(Base):
+    """Scoring status per article per prompt version, so failures retry and successes don't repeat."""
+
+    __tablename__ = "score_jobs"
+
+    article_id: Mapped[int] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True
+    )
+    prompt_version: Mapped[str] = mapped_column(String(32), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, onupdate=utcnow)
+
+
+class Score(Base):
+    """The LLM's structured assessment of one symbol in one article."""
+
+    __tablename__ = "scores"
+    __table_args__ = (UniqueConstraint("article_id", "symbol", "prompt_version"),)
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("articles.id", ondelete="CASCADE"), index=True)
+    symbol: Mapped[str] = mapped_column(String(16), index=True)
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(64))
+    sentiment: Mapped[int] = mapped_column(Integer)  # -5 .. 5
+    relevance: Mapped[str] = mapped_column(String(16))  # primary | secondary | passing
+    event_type: Mapped[str] = mapped_column(String(32))
+    novelty: Mapped[str] = mapped_column(String(16))  # new | update | rehash
+    confidence: Mapped[float] = mapped_column(Float)  # 0 .. 1
+    rationale: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+
+
+class ForwardReturn(Base):
+    """What the stock actually did after the article, versus the benchmark."""
+
+    __tablename__ = "forward_returns"
+    __table_args__ = (Index("ix_forward_returns_symbol_horizon", "symbol", "horizon"),)
+
+    article_id: Mapped[int] = mapped_column(
+        ForeignKey("articles.id", ondelete="CASCADE"), primary_key=True
+    )
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    horizon: Mapped[str] = mapped_column(String(8), primary_key=True)  # 1h | eod | 1d | 5d
+    status: Mapped[str] = mapped_column(String(16))  # ok | no_data
+    entry_at: Mapped[datetime | None] = mapped_column(TZ)
+    entry_price: Mapped[float | None] = mapped_column(Float)
+    exit_at: Mapped[datetime | None] = mapped_column(TZ)
+    exit_price: Mapped[float | None] = mapped_column(Float)
+    ret: Mapped[float | None] = mapped_column(Float)
+    bench_ret: Mapped[float | None] = mapped_column(Float)
+    excess_ret: Mapped[float | None] = mapped_column(Float)
+    computed_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)

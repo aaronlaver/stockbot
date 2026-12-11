@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Annotated, Optional
+
+import typer
+from sqlalchemy import func, select
+
+from stockbot.config import Settings, get_settings
+from stockbot.db import Article, ForwardReturn, Score, ScoreJob, migrate, session_scope
+from stockbot.timeutil import ensure_utc, utcnow
+
+app = typer.Typer(help="stockbot: news in, scores out, and proof of whether the scores mean anything.")
+log = logging.getLogger("stockbot")
+
+
+def _setup(settings: Settings) -> None:
+    logging.basicConfig(
+        level=settings.log_level.upper(),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    for noisy in ("httpx", "httpcore", "urllib3", "websockets"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def _symbols(value: Optional[str]) -> list[str] | None:
+    if not value:
+        return None
+    return [s.strip().upper() for s in value.split(",") if s.strip()]
+
+
+def _parse_date(value: str) -> datetime:
+    return ensure_utc(datetime.fromisoformat(value))
+
+
+def _news_source(s: Settings):
+    from stockbot.ingest import AlpacaNewsSource
+
+    s.require_alpaca()
+    return AlpacaNewsSource(s.alpaca_api_key, s.alpaca_secret_key)
+
+
+def _scorer(s: Settings):
+    from stockbot.scoring import OpenAIScorer
+
+    s.require_openai()
+    return OpenAIScorer(s.openai_api_key, s.scorer_model)
+
+
+def _prices(s: Settings):
+    from stockbot.evaluation import AlpacaPriceSource
+
+    s.require_alpaca()
+    return AlpacaPriceSource(s.alpaca_api_key, s.alpaca_secret_key, feed=s.alpaca_data_feed)
+
+
+def _ingest_range(s: Settings, start: datetime, end: datetime, symbols: list[str] | None) -> tuple[int, int]:
+    from stockbot.ingest import upsert_articles
+
+    source = _news_source(s)
+    total_new = total_upd = 0
+    cursor = start
+    while cursor < end:  # one day per request keeps responses and failures small
+        chunk_end = min(cursor + timedelta(days=1), end)
+        items = source.fetch(cursor, chunk_end, symbols)
+        with session_scope(s.database_url) as session:
+            new, upd = upsert_articles(session, items)
+        total_new += new
+        total_upd += upd
+        cursor = chunk_end
+    return total_new, total_upd
+
+
+@app.command("init-db")
+def init_db() -> None:
+    """Create or upgrade the database schema."""
+    s = get_settings()
+    _setup(s)
+    migrate(s.database_url)
+    typer.echo("Database is at the latest schema.")
+
+
+@app.command()
+def backfill(
+    days: Annotated[int, typer.Option(help="How many days back from now")] = 3,
+    start: Annotated[Optional[str], typer.Option(help="ISO start, overrides --days")] = None,
+    end: Annotated[Optional[str], typer.Option(help="ISO end, default now")] = None,
+    symbols: Annotated[Optional[str], typer.Option(help="Comma-separated tickers, default all")] = None,
+) -> None:
+    """Pull historical news from Alpaca into the database."""
+    s = get_settings()
+    _setup(s)
+    end_dt = _parse_date(end) if end else utcnow()
+    start_dt = _parse_date(start) if start else end_dt - timedelta(days=days)
+    new, upd = _ingest_range(s, start_dt, end_dt, _symbols(symbols))
+    typer.echo(f"Articles: {new} new, {upd} updated.")
+
+
+@app.command()
+def score(limit: Annotated[int, typer.Option(help="Max articles this run")] = 100) -> None:
+    """Score articles that haven't been scored (or failed and can retry)."""
+    from stockbot.scoring import run_scoring
+
+    s = get_settings()
+    _setup(s)
+    scorer = _scorer(s)
+    with session_scope(s.database_url) as session:
+        stats = run_scoring(session, scorer, s.max_symbols_per_article, s.max_score_attempts, limit)
+    typer.echo(f"Scored {stats.scored}, failed {stats.failed}, skipped {stats.skipped}.")
+
+
+@app.command()
+def evaluate(limit: Annotated[int, typer.Option(help="Max article/symbol pairs this run")] = 500) -> None:
+    """Fill in forward returns for scored articles once the market data exists."""
+    from stockbot.evaluation import run_evaluation
+
+    s = get_settings()
+    _setup(s)
+    prices = _prices(s)
+    with session_scope(s.database_url) as session:
+        n = run_evaluation(session, prices, s.benchmark_symbol, limit)
+    typer.echo(f"Wrote {n} forward-return rows.")
+
+
+@app.command()
+def report(
+    horizon: Annotated[str, typer.Option(help="1h, eod, 1d, or 5d")] = "1d",
+    relevance: Annotated[Optional[str], typer.Option(help="e.g. primary or primary,secondary")] = None,
+    novelty: Annotated[Optional[str], typer.Option(help="e.g. new or new,update")] = None,
+    min_confidence: Annotated[float, typer.Option()] = 0.0,
+    prompt_version: Annotated[Optional[str], typer.Option()] = None,
+    csv: Annotated[Optional[Path], typer.Option(help="Also write the joined rows to this CSV")] = None,
+) -> None:
+    """Show whether sentiment scores line up with what stocks did next."""
+    from stockbot.evaluation import build_report, export_csv, format_report, load_rows
+
+    s = get_settings()
+    _setup(s)
+    rel = relevance.split(",") if relevance else None
+    nov = novelty.split(",") if novelty else None
+    with session_scope(s.database_url) as session:
+        rows = load_rows(session, horizon, prompt_version, rel, nov, min_confidence)
+    filters = {k: v for k, v in
+               {"relevance": rel, "novelty": nov, "min_confidence": min_confidence or None,
+                "prompt_version": prompt_version}.items() if v}
+    typer.echo(format_report(build_report(rows, horizon, filters)))
+    if csv:
+        export_csv(rows, csv)
+        typer.echo(f"\nWrote {len(rows)} rows to {csv}")
+
+
+@app.command()
+def run(
+    first_run_days: Annotated[int, typer.Option(help="Backfill window when the DB is empty")] = 3,
+    score_limit: Annotated[int, typer.Option()] = 200,
+    eval_limit: Annotated[int, typer.Option()] = 500,
+) -> None:
+    """One full cycle: ingest new news, score it, evaluate. Safe to run from cron."""
+    from stockbot.evaluation import run_evaluation
+    from stockbot.ingest import latest_article_time
+    from stockbot.scoring import run_scoring
+
+    s = get_settings()
+    _setup(s)
+    now = utcnow()
+    with session_scope(s.database_url) as session:
+        latest = latest_article_time(session)
+    # Overlap by an hour so articles Alpaca publishes late or updates are picked up
+    start = latest - timedelta(hours=1) if latest else now - timedelta(days=first_run_days)
+    new, upd = _ingest_range(s, start, now, None)
+    typer.echo(f"Ingest: {new} new, {upd} updated.")
+
+    with session_scope(s.database_url) as session:
+        stats = run_scoring(session, _scorer(s), s.max_symbols_per_article, s.max_score_attempts, score_limit)
+    typer.echo(f"Score: {stats.scored} scored, {stats.failed} failed, {stats.skipped} skipped.")
+
+    with session_scope(s.database_url) as session:
+        n = run_evaluation(session, _prices(s), s.benchmark_symbol, eval_limit)
+    typer.echo(f"Evaluate: {n} forward-return rows written.")
+
+
+@app.command()
+def stream(
+    symbols: Annotated[Optional[str], typer.Option(help="Comma-separated tickers, default all")] = None,
+    score_live: Annotated[bool, typer.Option("--score/--no-score", help="Score each article on arrival")] = True,
+) -> None:
+    """Listen to Alpaca's real-time news websocket and store (and optionally score) articles."""
+    from stockbot.ingest import upsert_articles
+    from stockbot.scoring import score_article
+
+    s = get_settings()
+    _setup(s)
+    source = _news_source(s)
+    scorer = _scorer(s) if score_live else None
+
+    def on_item(item) -> None:
+        with session_scope(s.database_url) as session:
+            new, _ = upsert_articles(session, [item])
+            session.commit()
+            log.info("news %s [%s] %s", item.id, ",".join(item.symbols), item.headline[:100])
+            if scorer and new:
+                article = session.get(Article, item.id)
+                score_article(session, article, scorer, s.max_symbols_per_article)
+
+    source.stream(on_item, _symbols(symbols) or ["*"])
+
+
+@app.command()
+def status() -> None:
+    """Counts of what's in the database."""
+    s = get_settings()
+    _setup(s)
+    with session_scope(s.database_url) as session:
+        articles = session.scalar(select(func.count()).select_from(Article))
+        latest = session.scalar(select(func.max(Article.created_at)))
+        jobs = dict(session.execute(select(ScoreJob.status, func.count()).group_by(ScoreJob.status)).all())
+        scores = session.scalar(select(func.count()).select_from(Score))
+        fwd = dict(
+            session.execute(
+                select(ForwardReturn.horizon, func.count())
+                .where(ForwardReturn.status == "ok")
+                .group_by(ForwardReturn.horizon)
+            ).all()
+        )
+    typer.echo(f"Articles: {articles} (latest {latest})")
+    typer.echo(f"Score jobs: {jobs or 'none'}")
+    typer.echo(f"Symbol scores: {scores}")
+    typer.echo(f"Forward returns (ok): {fwd or 'none'}")
+
+
+if __name__ == "__main__":
+    app()

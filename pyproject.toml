@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockbot"
+version = "0.2.0"
+description = "News ingest, LLM scoring, and signal evaluation for equities using Alpaca"
+requires-python = ">=3.11"
+dependencies = [
+    "alpaca-py>=0.45,<0.46",
+    "openai>=3.60,<4",
+    "SQLAlchemy>=2.1,<2.2",
+    "alembic>=1.20,<1.21",
+    "pydantic>=2.13,<3",
+    "pydantic-settings>=2.6,<3",
+    "typer>=0.29,<0.30",
+    "psycopg[binary]>=3.2,<4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+stockbot = "stockbot.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+stockbot = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

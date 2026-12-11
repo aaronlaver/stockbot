@@ -1,0 +1,39 @@
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """All runtime configuration. Values come from environment variables or .env."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str = "sqlite:///stockbot.sqlite"
+
+    alpaca_api_key: str = ""
+    alpaca_secret_key: str = ""
+    alpaca_paper: bool = True
+    alpaca_data_feed: str = "iex"
+
+    openai_api_key: str = ""
+    scorer_model: str = "gpt-4o-mini"
+
+    max_symbols_per_article: int = Field(default=6, ge=1)
+    max_score_attempts: int = Field(default=3, ge=1)
+
+    benchmark_symbol: str = "SPY"
+    log_level: str = "INFO"
+
+    def require_alpaca(self) -> None:
+        if not (self.alpaca_api_key and self.alpaca_secret_key):
+            raise RuntimeError("ALPACA_API_KEY and ALPACA_SECRET_KEY must be set (see .env.example)")
+
+    def require_openai(self) -> None:
+        if not self.openai_api_key:
+            raise RuntimeError("OPENAI_API_KEY must be set (see .env.example)")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
