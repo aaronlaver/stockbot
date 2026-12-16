@@ -96,3 +96,24 @@ def test_done_job_is_not_rescored_by_a_second_process(session):
     second = FakeScorer()
     assert score_article(session, session.get(Article, 1), second, 6) == "busy"
     assert second.calls == []
+
+
+def test_foreign_listings_are_not_scored(session):
+    from stockbot import assets
+
+    assets.refresh(session, [{"symbol": f"US{i}", "name": "", "exchange": "NYSE", "tradable": True,
+                              "fractionable": True} for i in range(1200)] +
+                   [{"symbol": "AAPL", "name": "Apple", "exchange": "NASDAQ", "tradable": True, "fractionable": True}])
+    _seed(session, make_item(1, symbols=("VOW3",)), make_item(2, symbols=("AAPL", "005930")))
+    scorer = FakeScorer()
+    stats = run_scoring(session, scorer, max_symbols=6, max_attempts=3)
+    assert (stats.scored, stats.skipped) == (1, 1)
+    assert scorer.calls[0].symbols == ("AAPL",)  # Samsung dropped, Apple kept
+    assert session.get(ScoreJob, (1, PROMPT_VERSION)).last_error == "no US-listed symbols"
+
+
+def test_bad_asset_list_is_rejected(session):
+    import pytest
+    from stockbot import assets
+    with pytest.raises(RuntimeError, match="looks wrong"):
+        assets.refresh(session, [{"symbol": "AAPL", "name": "", "exchange": "NASDAQ", "tradable": True, "fractionable": True}])

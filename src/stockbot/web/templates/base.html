@@ -62,7 +62,8 @@
   .profiles a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
     border: 1px solid var(--line); background: var(--card); color: var(--ink); font-size: 13px; }
   .profiles a:hover { text-decoration: none; border-color: var(--accent); }
-  .profiles a.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; font-weight: 600; }
+  .profiles a.sel { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .profiles a.sel .dot { box-shadow: 0 0 0 2px #fff; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); display: inline-block; }
   .dot.on { background: var(--up); } .dot.nokeys { background: #d9a21b; }
   {% block style %}{% endblock %}
@@ -75,6 +76,8 @@
   <nav>
     <a href="/{{ '?p=' ~ current.id if current else '' }}" class="{{ 'active' if tab == 'dashboard' }}">Dashboard</a>
     <a href="/compare" class="{{ 'active' if tab == 'compare' }}">Compare</a>
+    <a href="/exclude" class="{{ 'active' if tab == 'exclude' }}">Exclude</a>
+    <a href="/settings" class="{{ 'active' if tab == 'settings' }}">Settings</a>
     <a href="/logs" class="{{ 'active' if tab == 'logs' }}">Logs{% if errors_24h %}<span class="count" title="Errors in the last 24 hours">{{ errors_24h }}</span>{% endif %}</a>
   </nav>
   {% block header_extra %}{% endblock %}

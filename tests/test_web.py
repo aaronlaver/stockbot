@@ -128,3 +128,32 @@ def test_logs_captured_and_shown(db_url):
     assert "cycle failed" in errors_only and "ingest: 12 new" not in errors_only
     assert "ingest" in c.get("/logs", params={"q": "INGEST"}).text
     assert prune_logs(db_url, keep_days=1) == 0
+
+
+def test_failed_scoring_warning_ignores_old_prompt_versions(session):
+    from stockbot.db import ScoreJob
+    from stockbot.scoring import PROMPT_VERSION
+    upsert_articles(session, [make_item(i) for i in range(1, 31)])
+    for i in range(1, 21):
+        session.add(ScoreJob(article_id=i, prompt_version="v1", status="failed", attempts=3, last_error="OPENAI_API_KEY must be set"))
+    session.commit()
+    assert not any("failed scoring" in w for w in build_dashboard(session, None).health.warnings)
+    for i in range(21, 31):
+        session.add(ScoreJob(article_id=i, prompt_version=PROMPT_VERSION, status="failed", attempts=1, last_error="Anthropic request failed: 401 invalid x-api-key"))
+    session.commit()
+    w = [w for w in build_dashboard(session, None).health.warnings if "failed scoring" in w][0]
+    assert w.startswith("10 articles") and "401 invalid x-api-key" in w
+
+
+def test_chart_ends_at_live_value():
+    from datetime import datetime, timezone
+
+    from stockbot.broker import EquityPoint
+    from stockbot.web.data import with_live_point
+
+    now = datetime(2026, 12, 16, 17, 15, tzinfo=timezone.utc)  # 12:15 ET
+    hist = [EquityPoint(datetime(2026, 12, 11, 5, tzinfo=timezone.utc), 200.0),
+            EquityPoint(datetime(2026, 12, 15, 5, tzinfo=timezone.utc), 199.59),
+            EquityPoint(datetime(2026, 12, 16, 5, tzinfo=timezone.utc), 199.59)]  # stale "today" point
+    out = with_live_point(hist, 202.73, now)
+    assert [p.equity for p in out] == [200.0, 199.59, 202.73] and out[-1].ts == now

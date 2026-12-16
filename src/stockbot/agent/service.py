@@ -49,5 +49,20 @@ def strategy_for(p: Profile, s: Settings) -> Strategy:
     return CustomStrategy()
 
 
-def all_profiles(s: Settings) -> list[Profile]:
+def file_profiles(s: Settings) -> list[Profile]:
+    """Profiles exactly as profiles.toml defines them (the defaults)."""
     return load_profiles(s)
+
+
+def all_profiles(s: Settings) -> list[Profile]:
+    """Profiles with any dashboard Settings changes applied on top of profiles.toml."""
+    profiles = load_profiles(s)
+    try:
+        from stockbot.agent.overrides import apply
+        from stockbot.db import session_scope
+
+        with session_scope(s.database_url) as session:
+            return apply(profiles, session)
+    except Exception as e:  # e.g. the table doesn't exist yet during the first migration
+        log.warning("couldn't apply dashboard settings, using profiles.toml as-is: %s", e)
+        return profiles

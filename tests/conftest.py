@@ -167,6 +167,11 @@ class FakeBroker:
         self.placed.append((symbol, side, notional, qty, client_order_id))
         return make_order(symbol, side, client_order_id, filled=False)
 
+    fill_status = "filled"  # what order_status reports for every order
+
+    def order_status(self, client_order_id):
+        return self.fill_status
+
     def contributions(self):
         self._check()
         return None

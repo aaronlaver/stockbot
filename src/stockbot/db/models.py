@@ -191,7 +191,7 @@ class AgentRun(Base):
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     profile: Mapped[str] = mapped_column(String(32), default="claude", server_default="claude", index=True)
-    kind: Mapped[str] = mapped_column(String(16))  # trade | briefing
+    kind: Mapped[str] = mapped_column(String(16))  # trade | premarket | guard | briefing
     slot: Mapped[str] = mapped_column(String(32))  # e.g. "2026-12-11 09:45", or "manual-<ts>"
     started_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
     status: Mapped[str] = mapped_column(String(16), default="running")  # running | ok | skipped | error
@@ -212,3 +212,62 @@ class EarningsDate(Base):
     eps_estimate: Mapped[float | None] = mapped_column(Float)
     time_of_day: Mapped[str | None] = mapped_column(String(16))  # pre-market | post-market | unknown
     fetched_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+
+
+class USAsset(Base):
+    """US stocks Alpaca can trade, refreshed daily. Anything else in the news is skipped."""
+
+    __tablename__ = "us_assets"
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    name: Mapped[str | None] = mapped_column(String(256))
+    exchange: Mapped[str | None] = mapped_column(String(16))
+    tradable: Mapped[bool] = mapped_column(default=True)
+    fractionable: Mapped[bool] = mapped_column(default=False)
+    refreshed_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+
+
+class ExcludedSymbol(Base):
+    """Companies the owner won't buy, for any profile. Managed from the dashboard."""
+
+    __tablename__ = "excluded_symbols"
+
+    symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
+    note: Mapped[str | None] = mapped_column(String(200))
+    added_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+
+
+class ProfileOverride(Base):
+    """A profile setting changed from the dashboard. Layered over profiles.toml."""
+
+    __tablename__ = "profile_overrides"
+
+    profile: Mapped[str] = mapped_column(String(32), primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONType)  # {"v": <value>}
+    updated_at: Mapped[datetime] = mapped_column(TZ, default=utcnow, onupdate=utcnow)
+
+
+class SettingChange(Base):
+    """Audit trail of dashboard setting changes, so results can be read in context."""
+
+    __tablename__ = "setting_changes"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(TZ, default=utcnow, index=True)
+    profile: Mapped[str] = mapped_column(String(32), index=True)
+    key: Mapped[str] = mapped_column(String(64))
+    old_value: Mapped[str | None] = mapped_column(Text)
+    new_value: Mapped[str | None] = mapped_column(Text)
+
+
+class ExcludedName(Base):
+    """Exclude by company name: blocks every US ticker whose company name contains this as a word,
+    so all share classes (GOOGL and GOOG) and future listings are covered."""
+
+    __tablename__ = "excluded_names"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    pattern: Mapped[str] = mapped_column(String(100), unique=True)
+    note: Mapped[str | None] = mapped_column(String(200))
+    added_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)

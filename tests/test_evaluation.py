@@ -89,3 +89,31 @@ def test_end_to_end_pipeline_and_report(session):
     assert strong_pos.n == 3
     assert strong_pos.hit_rate == pytest.approx(2 / 3)  # DOWN was scored +4 but fell
     assert session.scalars(select(ForwardReturn).where(ForwardReturn.status != "ok")).all() == []
+
+
+def test_foreign_symbols_marked_done_without_price_calls(session):
+    from stockbot import assets
+
+    assets.refresh(session, [{"symbol": s, "name": "", "exchange": "NYSE", "tradable": True, "fractionable": True}
+                             for s in ["UP", "SPY"] + [f"X{i}" for i in range(1200)]])
+    upsert_articles(session, [make_item(1, symbols=("VOW3",)), make_item(2, symbols=("UP",))])
+    session.commit()
+    # Score them directly (the scorer would skip VOW3; older data may still hold such scores)
+    from stockbot.db import Score
+    for aid, sym in ((1, "VOW3"), (2, "UP")):
+        session.add(Score(article_id=aid, symbol=sym, prompt_version="v1", model="m", sentiment=2, relevance="primary",
+                          event_type="other", novelty="new", confidence=0.5, rationale=""))
+    session.commit()
+
+    class Spy(FakePrices):
+        asked = set()
+        def minute_bars(self, symbol, day):
+            self.asked.add(symbol)
+            return super().minute_bars(symbol, day)
+
+    prices = Spy({"UP": 0.0001, "SPY": 0.0})
+    assert run_evaluation(session, prices, "SPY", now=LATER) == 8
+    assert "VOW3" not in prices.asked
+    rows = session.scalars(select(ForwardReturn).where(ForwardReturn.symbol == "VOW3")).all()
+    assert {r.status for r in rows} == {"no_data"} and len(rows) == 4
+    assert run_evaluation(session, prices, "SPY", now=LATER) == 0  # nothing retried

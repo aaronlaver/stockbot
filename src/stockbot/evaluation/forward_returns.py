@@ -196,8 +196,20 @@ def run_evaluation(
     now: datetime | None = None,
 ) -> int:
     """Fill in any newly knowable forward returns. Returns the number of rows written."""
+    from stockbot.assets import is_us, us_symbols
+
     written = 0
+    known = us_symbols(session)
     for article_id, symbol, created_at in pending_pairs(session, limit):
+        if not is_us(symbol, known):  # foreign listing: Alpaca has no prices, so mark it done
+            have = set(session.scalars(select(ForwardReturn.horizon).where(
+                ForwardReturn.article_id == article_id, ForwardReturn.symbol == symbol)))
+            for h in HORIZONS:
+                if h not in have:
+                    session.add(ForwardReturn(article_id=article_id, symbol=symbol, horizon=h, status="no_data"))
+                    written += 1
+            session.commit()
+            continue
         have = set(
             session.scalars(
                 select(ForwardReturn.horizon).where(

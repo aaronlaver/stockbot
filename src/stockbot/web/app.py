@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from stockbot.agent.market import MarketData
@@ -68,15 +68,37 @@ def create_app(
     settings = settings or get_settings()
     from stockbot.agent.service import all_profiles, market_data, profile_broker
 
-    profiles = profiles if profiles is not None else all_profiles(settings)
-    if brokers is None:
-        brokers = {p.id: b for p in profiles if (b := profile_broker(p)) is not None}
+    fixed_profiles, fixed_brokers = profiles, brokers  # tests pass these in; otherwise reread each request
+    broker_cache: dict[tuple[str, str], Broker] = {}
+
+    def current_setup() -> tuple[list[Profile], dict[str, Broker]]:
+        if fixed_profiles is not None and fixed_brokers is not None:
+            return fixed_profiles, fixed_brokers
+        profs = fixed_profiles if fixed_profiles is not None else all_profiles(settings)
+        if fixed_brokers is not None:
+            return profs, fixed_brokers
+        out = {}
+        for p in profs:
+            if not p.has_keys:
+                continue
+            key = (p.id, p.alpaca_key)
+            if key not in broker_cache:
+                b = profile_broker(p)
+                if b is None:
+                    continue
+                broker_cache[key] = b
+            out[p.id] = broker_cache[key]
+        return profs, out
+
     if market is None:
         market = market_data(settings)
 
     app = FastAPI(title="stockbot", docs_url=None, redoc_url=None)
     templates = Jinja2Templates(directory=str(TEMPLATES))
-    templates.env.filters.update(money=_money, pct=_pct, ago=_ago, local=_local, tone=_tone)
+    import json as _json
+
+    templates.env.filters.update(money=_money, pct=_pct, ago=_ago, local=_local, tone=_tone,
+                                 fromjson=lambda v: _json.loads(v) if v else None)
 
     if settings.web_password:
 
@@ -96,12 +118,14 @@ def create_app(
             return await call_next(request)
 
     def base_ctx(session, tab: str, title: str, refresh: int | None, current: Profile | None = None) -> dict:
+        profiles, brokers = current_setup()
         return {"tab": tab, "title": title, "refresh": refresh, "now": utcnow(),
                 "errors_24h": errors_last_24h(session), "profiles": profiles, "current": current,
                 "brokers": brokers, "settings": settings}
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, p: str | None = None):
+        profiles, brokers = current_setup()
         prof = get_profile(profiles, p)
         with session_scope(settings.database_url) as session:
             d = build_dashboard(session, brokers.get(prof.id), profile_id=prof.id)
@@ -120,6 +144,7 @@ def create_app(
                 spy_bars = market.daily([settings.benchmark_symbol], days=400).get(settings.benchmark_symbol)
             except Exception:
                 spy_bars = None
+        profiles, brokers = current_setup()
         shown = [p for p in profiles if p.enabled or p.id in brokers]
         with session_scope(settings.database_url) as session:
             rows, spy_series = build_compare(session, shown, brokers, spy_bars, period=period)
@@ -143,6 +168,153 @@ def create_app(
             ctx = base_ctx(session, "logs", "Logs", refresh)
             ctx.update(p=page, retention=settings.log_retention_days)
             return templates.TemplateResponse(request, "logs.html", ctx)
+
+    @app.get("/exclude", response_class=HTMLResponse)
+    def exclude_page(request: Request, msg: str = "", err: str = ""):
+        from stockbot import exclusions
+
+        profiles, brokers = current_setup()
+        with session_scope(settings.database_url) as session:
+            ctx = base_ctx(session, "exclude", "Exclude list", None)
+            held: dict[str, list[str]] = {}
+            for p in profiles:
+                b = brokers.get(p.id)
+                if b is None:
+                    continue
+                try:
+                    for h in b.holdings():
+                        held.setdefault(h.symbol, []).append(p.name)
+                except Exception:
+                    pass
+            ctx.update(rows=exclusions.listing(session), names=exclusions.name_listing(session),
+                       msg=msg, err=err, held=held)
+            return templates.TemplateResponse(request, "exclude.html", ctx)
+
+    async def _form(request: Request) -> dict[str, str]:
+        from urllib.parse import parse_qs
+
+        body = (await request.body()).decode("utf-8", "replace")
+        return {k: v[0] for k, v in parse_qs(body).items()}
+
+    @app.get("/exclude/search")
+    def exclude_search(q: str = ""):
+        from stockbot import exclusions
+
+        with session_scope(settings.database_url) as session:
+            return JSONResponse(exclusions.search(session, q))
+
+    @app.post("/exclude/add")
+    async def exclude_add(request: Request):
+        from urllib.parse import quote
+
+        from stockbot import exclusions
+
+        f = await _form(request)
+        note = f.get("note", "")
+        with session_scope(settings.database_url) as session:
+            try:
+                if f.get("mode") == "name":
+                    pat, matches = exclusions.add_name(session, f.get("query", ""), note)
+                    tickers = ", ".join(sym for sym, _ in matches) or "nothing yet"
+                    msg = f'Every company named "{pat}" is excluded ({tickers}).'
+                else:
+                    sym = exclusions.add(session, f.get("symbol") or f.get("query", ""), note)
+                    msg = f"{sym} added. No profile will buy it."
+            except ValueError as e:
+                return RedirectResponse(f"/exclude?err={quote(str(e))}", status_code=303)
+        return RedirectResponse(f"/exclude?msg={quote(msg)}", status_code=303)
+
+    @app.post("/exclude/remove-name")
+    async def exclude_remove_name(request: Request):
+        from urllib.parse import quote
+
+        from stockbot import exclusions
+
+        f = await _form(request)
+        try:
+            nid = int(f.get("id", ""))
+        except ValueError:
+            return RedirectResponse("/exclude", status_code=303)
+        with session_scope(settings.database_url) as session:
+            pat = exclusions.remove_name(session, nid)
+        return RedirectResponse(f"/exclude?msg={quote(f'Company name "{pat}" removed.' if pat else 'Already removed.')}", status_code=303)
+
+    @app.post("/exclude/remove")
+    async def exclude_remove(request: Request):
+        from urllib.parse import quote
+
+        from stockbot import exclusions
+
+        f = await _form(request)
+        sym = f.get("symbol", "").strip().upper()
+        with session_scope(settings.database_url) as session:
+            exclusions.remove(session, sym)
+        return RedirectResponse(f"/exclude?msg={quote(sym + ' removed.')}", status_code=303)
+
+    def defaults_and_effective(session):
+        from stockbot.agent import overrides as ov
+        from stockbot.agent.service import file_profiles
+
+        defaults = fixed_profiles if fixed_profiles is not None else file_profiles(settings)
+        return defaults, ov.apply(defaults, session)
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request, msg: str = "", err: str = "", p: str = ""):
+        from stockbot.agent import overrides as ov
+
+        with session_scope(settings.database_url) as session:
+            defaults, effective = defaults_and_effective(session)
+            cards = []
+            for d, e in zip(defaults, effective):
+                fields = [{"f": f, "value": f.get(e), "default": f.get(d), "changed": not ov._same(f.get(e), f.get(d))}
+                          for f in ov.FIELDS if f.applies(d)]
+                cards.append({"profile": e, "fields": fields, "n_changed": sum(x["changed"] for x in fields)})
+            ctx = base_ctx(session, "settings", "Settings", None)
+            ctx.update(cards=cards, changes=ov.recent_changes(session), fields=ov.BY_KEY, msg=msg, err=err, focus=p,
+                       names={d.id: d.name for d in defaults})
+            return templates.TemplateResponse(request, "settings.html", ctx)
+
+    @app.post("/settings/save")
+    async def settings_save(request: Request):
+        from urllib.parse import quote
+
+        from stockbot.agent import overrides as ov
+
+        f = await _form(request)
+        pid = f.get("profile", "")
+        with session_scope(settings.database_url) as session:
+            defaults, _ = defaults_and_effective(session)
+            prof = next((d for d in defaults if d.id == pid), None)
+            if prof is None:
+                return RedirectResponse(f"/settings?err={quote('Unknown profile')}", status_code=303)
+            try:
+                changes = ov.save(session, prof, f)
+            except ValueError as e:
+                return RedirectResponse(f"/settings?p={pid}&err={quote(f'{prof.name}: {e}')}#{pid}", status_code=303)
+        if not changes:
+            msg = f"{prof.name}: nothing changed."
+        else:
+            msg = f"{prof.name}: saved " + ", ".join(
+                f"{ov.BY_KEY[k].label.lower()} {ov.BY_KEY[k].display(o)} → {ov.BY_KEY[k].display(n)}" for k, o, n in changes
+            ) + ". Takes effect at the next pass."
+        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}#{pid}", status_code=303)
+
+    @app.post("/settings/reset")
+    async def settings_reset(request: Request):
+        from urllib.parse import quote
+
+        from stockbot.agent import overrides as ov
+
+        f = await _form(request)
+        pid = f.get("profile", "")
+        with session_scope(settings.database_url) as session:
+            defaults, _ = defaults_and_effective(session)
+            prof = next((d for d in defaults if d.id == pid), None)
+            if prof is None:
+                return RedirectResponse(f"/settings?err={quote('Unknown profile')}", status_code=303)
+            n = ov.reset(session, prof)
+        msg = f"{prof.name}: {n} setting{'s' if n != 1 else ''} reset to profiles.toml." if n else f"{prof.name} already matches profiles.toml."
+        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}#{pid}", status_code=303)
 
     @app.get("/healthz")
     def healthz():

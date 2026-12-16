@@ -9,6 +9,8 @@ from stockbot.agent.runner import (
     latest_briefing,
     next_slot,
     run_briefing,
+    run_guard,
+    run_premarket,
     run_trade,
 )
 from stockbot.agent.schema import Briefing, TradeIdea, TradePlan
@@ -33,5 +35,7 @@ __all__ = [
     "make_agent_llm",
     "next_slot",
     "run_briefing",
+    "run_guard",
+    "run_premarket",
     "run_trade",
 ]

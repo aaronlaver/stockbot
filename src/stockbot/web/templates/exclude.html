@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block style %}
+  form.add { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 6px; }
+  form.add input { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
+  .ac { position: relative; width: 320px; }
+  .ac input { width: 100%; }
+  .ac ul { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin: 4px 0 0; padding: 4px; list-style: none;
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.12); display: none; }
+  .ac li { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+  .ac li:hover, .ac li.on { background: var(--bg); }
+  .ac li .t { font-weight: 600; min-width: 56px; } .ac li .n { color: var(--muted); font-size: 13px; }
+  .ac li.name { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; color: var(--accent); }
+  form.add input[name=note] { flex: 1; min-width: 200px; }
+  button { font: inherit; border: 0; border-radius: 7px; padding: 7px 14px; background: var(--accent); color: #fff; cursor: pointer; }
+  button.remove { background: transparent; color: var(--down); border: 1px solid var(--line); padding: 3px 10px; font-size: 12px; }
+  .ok { background: var(--up-bg); color: var(--up); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
+  .chosen { font-size: 12px; color: var(--muted); margin: 2px 0 14px; min-height: 16px; }
+  h3 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+  .tick { display: inline-block; font-size: 12px; border: 1px solid var(--line); border-radius: 5px; padding: 0 6px; margin: 2px 4px 2px 0; }
+{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Exclude list</h2>
+  <p class="muted" style="margin:0 0 12px">Companies no profile will ever buy, whatever the news says. Enforced in code before any order
+    goes out, and dropped from what the bots consider. If a profile already holds one, it can still sell it.</p>
+  {% if msg %}<div class="ok">{{ msg }}</div>{% endif %}
+  {% if err %}<div class="banner">{{ err }}</div>{% endif %}
+
+  <form class="add" method="post" action="/exclude/add" id="addform" autocomplete="off">
+    <div class="ac">
+      <input name="query" id="q" placeholder="Ticker or company name" required maxlength="100">
+      <ul id="sugg"></ul>
+    </div>
+    <input type="hidden" name="symbol" id="symbol">
+    <input type="hidden" name="mode" id="mode" value="ticker">
+    <input name="note" placeholder="Why (optional, just for you)" maxlength="200">
+    <button type="submit">Add</button>
+  </form>
+  <div class="chosen" id="chosen">Pick a ticker from the list, or choose "every company named …" to cover all share classes.</div>
+
+  <h3>Tickers</h3>
+  {% if rows %}
+  <div class="scroll"><table>
+    <tr><th>Symbol</th><th>Company</th><th>Note</th><th>Added</th><th></th></tr>
+    {% for e, name in rows %}
+    <tr>
+      <td class="sym">{{ e.symbol }}</td>
+      <td>{{ name or '' }}{% if not name %}<span class="muted">not in the US stock list</span>{% endif %}
+        {% if e.symbol in held %}<br><span class="down" style="font-size:12px">Currently held by {{ held[e.symbol] | join(', ') }}</span>{% endif %}</td>
+      <td class="muted">{{ e.note or '' }}</td>
+      <td class="muted" style="white-space:nowrap">{{ e.added_at | local('%b %-d, %Y') }}</td>
+      <td style="text-align:right">
+        <form method="post" action="/exclude/remove" style="margin:0"><input type="hidden" name="symbol" value="{{ e.symbol }}">
+          <button class="remove" type="submit">Remove</button></form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<div class="empty">No tickers excluded.</div>{% endif %}
+
+  <h3>Company names</h3>
+  {% if names %}
+  <div class="scroll"><table>
+    <tr><th>Name</th><th>Currently covers</th><th>Note</th><th>Added</th><th></th></tr>
+    {% for n, matches in names %}
+    <tr>
+      <td class="sym">"{{ n.pattern }}"</td>
+      <td>{% for sym, nm in matches %}<span class="tick" title="{{ nm }}">{{ sym }}</span>{% else %}<span class="muted">no current listings</span>{% endfor %}
+        {% set held_here = matches | map(attribute=0) | select('in', held) | list %}
+        {% if held_here %}<br><span class="down" style="font-size:12px">Held: {{ held_here | join(', ') }}</span>{% endif %}</td>
+      <td class="muted">{{ n.note or '' }}</td>
+      <td class="muted" style="white-space:nowrap">{{ n.added_at | local('%b %-d, %Y') }}</td>
+      <td style="text-align:right">
+        <form method="post" action="/exclude/remove-name" style="margin:0"><input type="hidden" name="id" value="{{ n.id }}">
+          <button class="remove" type="submit">Remove</button></form>
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% else %}<div class="empty">No company names excluded.</div>{% endif %}
+</section>
+
+<script>
+(function () {
+  const q = document.getElementById('q'), list = document.getElementById('sugg'), sym = document.getElementById('symbol'),
+        mode = document.getElementById('mode'), chosen = document.getElementById('chosen'), form = document.getElementById('addform');
+  let items = [], active = -1, timer = null;
+  function esc(s) { return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  function render() {
+    list.innerHTML = items.map((it, i) => it.kind === 'name'
+      ? `<li class="name ${i === active ? 'on' : ''}" data-i="${i}">Every company named "${esc(it.text)}"</li>`
+      : `<li class="${i === active ? 'on' : ''}" data-i="${i}"><span class="t">${esc(it.symbol)}</span><span class="n">${esc(it.name || '')}</span></li>`
+    ).join('');
+    list.style.display = items.length ? 'block' : 'none';
+  }
+  function pick(i) {
+    const it = items[i]; if (!it) return;
+    if (it.kind === 'name') { mode.value = 'name'; sym.value = ''; q.value = it.text;
+      chosen.textContent = `Will exclude every company whose name contains "${it.text}", including all share classes.`; }
+    else { mode.value = 'ticker'; sym.value = it.symbol; q.value = it.symbol + (it.name ? ' · ' + it.name : '');
+      chosen.textContent = `Will exclude ${it.symbol}${it.name ? ' (' + it.name + ')' : ''}.`; }
+    items = []; render();
+  }
+  q.addEventListener('input', () => {
+    mode.value = 'ticker'; sym.value = ''; chosen.textContent = '';
+    clearTimeout(timer);
+    const v = q.value.trim(); if (!v) { items = []; render(); return; }
+    timer = setTimeout(async () => {
+      const r = await fetch('/exclude/search?q=' + encodeURIComponent(v));
+      const rows = r.ok ? await r.json() : [];
+      items = rows.map(x => ({kind: 'ticker', ...x}));
+      if (v.length >= 3) items.push({kind: 'name', text: v});
+      active = items.length ? 0 : -1; render();
+    }, 150);
+  });
+  q.addEventListener('keydown', e => {
+    if (!items.length) return;
+    if (e.key === 'ArrowDown') { active = (active + 1) % items.length; render(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { active = (active - 1 + items.length) % items.length; render(); e.preventDefault(); }
+    else if (e.key === 'Enter' && active >= 0) { pick(active); e.preventDefault(); }
+    else if (e.key === 'Escape') { items = []; render(); }
+  });
+  list.addEventListener('mousedown', e => { const li = e.target.closest('li'); if (li) { pick(+li.dataset.i); e.preventDefault(); } });
+  q.addEventListener('blur', () => setTimeout(() => { items = []; render(); }, 150));
+  form.addEventListener('submit', () => { if (mode.value === 'ticker' && !sym.value) sym.value = q.value.split(' ')[0]; });
+})();
+</script>
+{% endblock %}

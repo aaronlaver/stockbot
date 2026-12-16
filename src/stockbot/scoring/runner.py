@@ -20,6 +20,7 @@ from stockbot.scoring.prompt import Scorer, reconcile
 from stockbot.scoring.schema import PROMPT_VERSION, ArticleInput
 from stockbot.timeutil import ensure_utc, utcnow
 from stockbot import usage as llm_usage
+from stockbot.assets import is_us, us_symbols
 
 log = logging.getLogger(__name__)
 
@@ -109,11 +110,15 @@ def score_article(
     if job is None:
         return "busy"
 
-    symbols = tuple(article.symbol_list)
-    if not symbols:
+    tagged = article.symbol_list
+    if not tagged:
         return _finish(session, job, "skipped", "no symbols")
-    if len(symbols) > max_symbols:
-        return _finish(session, job, "skipped", f"{len(symbols)} symbols > max {max_symbols}")
+    if len(tagged) > max_symbols:
+        return _finish(session, job, "skipped", f"{len(tagged)} symbols > max {max_symbols}")
+    known = us_symbols(session)
+    symbols = tuple(sym for sym in tagged if is_us(sym, known))
+    if not symbols:
+        return _finish(session, job, "skipped", "no US-listed symbols")
 
     article_input = ArticleInput(
         article_id=article.id,

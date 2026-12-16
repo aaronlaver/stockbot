@@ -18,6 +18,12 @@ log = logging.getLogger(__name__)
 
 STRATEGIES = ("rules", "claude", "custom")
 
+# Defaults that differ by strategy, used when profiles.toml doesn't set the key.
+# Claude decides its own sells from the news, so the code-level exits stay off for it.
+STRATEGY_DEFAULTS: dict[str, dict] = {
+    "rules": {"trail_trigger_pct": 0.10, "trail_pct": 0.05, "premarket_review": True},
+}
+
 
 @dataclass
 class Profile:
@@ -43,8 +49,24 @@ class Profile:
     # Exits enforced in code before the strategy runs (0 = off)
     stop_loss_pct: float = 0.0
     max_hold_days: int = 0
+    # Trailing stop: once a holding is up trail_trigger_pct from cost, sell if it falls trail_pct
+    # from its highest close since purchase (0 = off)
+    trail_trigger_pct: float = 0.0
+    trail_pct: float = 0.05
     # Block buys this many trading days before a scheduled earnings report (0 = off)
     earnings_blackout_days: int = 0
+    # Morning review before the open: overnight news and pre-market gaps on every holding.
+    # Holdings it marks "exit" are sold on the first pass.
+    premarket_review: bool = False
+    premarket_time: str = "09:00"
+    premarket_gap_pct: float = 0.05  # gap down this much, plus negative news, means exit
+    premarket_earnings_exit: bool = False  # sell holdings that report today or tomorrow
+    # Free-fall protection (0 = off). While either is tripped, no new buys and no rotation;
+    # sells, stop-losses and trailing stops keep working.
+    market_drop_pause_pct: float = 0.03  # SPY down this much today
+    daily_loss_pause_pct: float = 0.05  # this account down this much today
+    # Between passes, re-check stop-losses and trailing stops every N minutes (0 = only on passes)
+    guard_minutes: int = 15
     # Strategy-specific knobs
     options: dict = field(default_factory=dict)
 
@@ -90,7 +112,8 @@ def load_profiles(s: Settings, path: str | None = None) -> list[Profile]:
         unknown = set(raw) - known
         if unknown:
             log.warning("profile %s: ignoring unknown settings %s", pid, ", ".join(sorted(unknown)))
-        prof = Profile(id=pid, **{k: v for k, v in raw.items() if k in known and k != "id"})
+        values = {**STRATEGY_DEFAULTS.get(raw.get("strategy", ""), {}), **raw}
+        prof = Profile(id=pid, **{k: v for k, v in values.items() if k in known and k != "id"})
         if prof.strategy not in STRATEGIES:
             raise ValueError(f"profile {pid}: strategy must be one of {', '.join(STRATEGIES)}")
         out.append(prof)

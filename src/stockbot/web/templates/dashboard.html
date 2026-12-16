@@ -38,6 +38,7 @@
 
 {% if d.broker_error %}<div class="banner">{{ d.broker_error }}</div>{% endif %}
 {% for w in d.health.warnings %}<div class="banner">{{ w }}</div>{% endfor %}
+{% if d.buy_pause %}<div class="banner">Free-fall protection: buys and rotation are paused because {{ d.buy_pause }}. Sells and stops keep working. It lifts on its own once the drop recovers, or tomorrow.</div>{% endif %}
 
 
 <section class="grid two">
@@ -62,7 +63,11 @@
   </div>
   <div class="card">
     <h2>{{ current.name }}</h2>
-    <div class="muted" style="font-size:12px;margin:-4px 0 8px">{{ current.description }}</div>
+    <div class="muted" style="font-size:12px;margin:-4px 0 4px">{{ current.description }}</div>
+    <div style="font-size:12px;margin:0 0 8px"><span class="muted">Decides with:</span>
+      {% if current.strategy == 'claude' %}{{ current.model }} ({{ current.provider }})
+      {% elif current.strategy == 'rules' %}fixed rules, no AI
+      {% else %}custom code{% endif %}</div>
     {% if d.last_trade_run %}
       <div class="muted" style="font-size:12px">Last pass {{ d.last_trade_run.started_at | ago(now) }} · {{ d.last_trade_run.status }}</div>
       <p style="margin:4px 0 10px">{{ d.last_trade_run.summary or '' }}</p>
@@ -92,7 +97,8 @@
   <div class="card kpi">
     <div class="label">Account value</div>
     <div class="value">{{ d.account.equity | money }}</div>
-    <div class="sub {{ d.account.day_change | tone }}">{{ d.account.day_change | money(true) }} ({{ d.account.day_change_pct | pct }}) today</div>
+    {% if d.account.is_new %}<div class="sub muted">New account: today's change starts tomorrow</div>
+    {% else %}<div class="sub {{ d.account.day_change | tone }}">{{ d.account.day_change | money(true) }} ({{ d.account.day_change_pct | pct }}) today</div>{% endif %}
   </div>
   <div class="card kpi">
     <div class="label">All-time gain/loss</div>
@@ -149,6 +155,32 @@
     {% endif %}
   </div>
 </section>
+
+{% if d.morning or current.premarket_review %}
+<section class="card" style="margin-bottom:14px">
+  <h2>Morning review{% if d.morning %} · {{ d.morning.started_at | local('%a %b %-d, %-I:%M %p') }}{% endif %}</h2>
+  {% if d.morning %}
+    <p class="muted" style="margin:0 0 8px">{{ d.morning.summary }}</p>
+    {% set rows = (d.morning.detail or {}).get('holdings', []) %}
+    {% if rows %}
+    <div class="scroll"><table>
+      <tr><th>Symbol</th><th>Verdict</th><th class="num">Pre-market</th><th>Why</th></tr>
+      {% for h in rows %}
+      <tr>
+        <td class="sym">{{ h.symbol }}</td>
+        <td><span class="pill {{ {'exit': 'down', 'watch': '', 'ok': 'up'}[h.verdict] }}">{{ {'exit': 'Exit at open', 'watch': 'Watch', 'ok': 'OK'}[h.verdict] }}</span></td>
+        <td class="num">{% if h.gap_pct is not none %}{{ '%+.1f' | format(h.gap_pct) }}%{% else %}-{% endif %}</td>
+        <td class="why-cell">{{ h.reason }}
+          {% if h.article %}<br><a href="{{ h.article.url }}" target="_blank" rel="noopener">{{ h.article.headline }}</a>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table></div>
+    {% endif %}
+  {% else %}
+    <div class="empty">The first review runs at {{ current.premarket_time }} ET on the next trading day.</div>
+  {% endif %}
+</section>
+{% endif %}
 
 <section class="card" style="margin-bottom:14px">
   <h2>Holdings</h2>
@@ -244,7 +276,7 @@
     <div><span>Last scored</span>{{ d.health.latest_scored | ago(now) }}</div>
     <div><span>Scored / skipped / failed</span>{{ d.health.jobs.get('done', 0) }} / {{ d.health.jobs.get('skipped', 0) }} / {{ d.health.jobs.get('failed', 0) }}</div>
     <div><span>Forward returns measured</span>{{ '{:,}'.format(d.health.forward_returns) }}</div>
-    <div><span>Scoring model</span>{{ model }}</div>
+    <div><span>News scoring model</span>{{ model }}</div>
   </div>
 </section>
 

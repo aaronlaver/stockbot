@@ -31,12 +31,17 @@ class AccountSummary:
     positions_value: float
 
     @property
+    def is_new(self) -> bool:
+        """No previous close yet (funded today), so there's no meaningful 'today' change."""
+        return self.last_equity <= 0
+
+    @property
     def day_change(self) -> float:
-        return self.equity - self.last_equity
+        return 0.0 if self.is_new else self.equity - self.last_equity
 
     @property
     def day_change_pct(self) -> float | None:
-        return self.day_change / self.last_equity if self.last_equity else None
+        return None if self.is_new else self.day_change / self.last_equity
 
 
 @dataclass(frozen=True)
@@ -117,6 +122,7 @@ class Broker(Protocol):
     def place_order(
         self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None
     ) -> OrderRow: ...
+    def order_status(self, client_order_id: str) -> str: ...
 
 
 def _f(v) -> float:
@@ -272,7 +278,15 @@ class AlpacaBroker:
             notional=round(notional, 2) if notional is not None else None,
             qty=qty,
         )
-        o = self._call(self._client.submit_order, req)
+        return self._row(self._call(self._client.submit_order, req), symbol, client_order_id)
+
+    def order_status(self, client_order_id: str) -> str:
+        """Alpaca status of one order: new, partially_filled, filled, canceled, rejected..."""
+        o = self._call(self._client.get_order_by_client_id, client_order_id)
+        return _enum(o.status)
+
+    @staticmethod
+    def _row(o, symbol: str, client_order_id: str) -> OrderRow:
         return OrderRow(
             id=str(o.id), client_order_id=o.client_order_id or client_order_id, symbol=o.symbol or symbol,
             side=_enum(o.side), qty=_opt(o.qty), notional=_opt(o.notional), filled_qty=_f(o.filled_qty),

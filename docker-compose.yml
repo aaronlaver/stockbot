@@ -14,10 +14,13 @@ x-app: &app
   env_file: .env
   environment:
     DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-stockbot}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgis:5432/${POSTGRES_DB:-stockbot}
+    PROFILES_FILE: /app/host/profiles.toml
   restart: unless-stopped
   volumes:
     - ./exports:/app/exports
-    - ./profiles.toml:/app/profiles.toml:ro
+    # The project folder, read-only, so edits to profiles.toml are seen right away. (Mounting
+    # the single file breaks when an editor saves by replacing it.)
+    - .:/app/host:ro
   logging: &logging
     driver: json-file
     options:

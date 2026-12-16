@@ -77,12 +77,14 @@ Profiles are defined in `profiles.toml` (schedule, limits, model, budget, option
 | Profile | Strategy | How it decides |
 |---|---|---|
 | `claude` (on) | Claude analyst | Reads the raw news itself (no sentiment scores), plus price confirmation (today, 5-day and 20-day moves vs SPY, volume vs normal, distance from the 50-day average, volatility), market mood, upcoming earnings, its positions and why it bought them, and a report card of its own past calls vs SPY. Looks for news-driven drift that price and volume confirm. |
-| `rules` (off) | Inherited rules | Buys on news scored +4 or +5, sells holdings on -4 or -5. No AI decisions. |
+| `rules` (off) | Inherited rules | Buys on news scored +4 or +5, sells holdings on -4 or -5. No AI decisions. Rotates out its weakest holding when a strong buy has no cash, uses a trailing stop on winners, and runs a morning review of overnight news. |
 | `expert` (off) | Custom | Empty slot in `agent/strategies/custom.py` for an expert's decision rules. |
 
 ```bash
 docker compose run --rm agent stockbot profiles                   # who's active
 docker compose run --rm agent stockbot agent trade --profile claude  # one pass now (market must be open)
+docker compose run --rm agent stockbot agent premarket --profile rules  # morning review now
+docker compose run --rm agent stockbot agent guard --profile rules      # stop check now
 docker compose run --rm agent stockbot agent briefing             # write the daily briefing now
 docker compose run --rm agent stockbot earnings                   # refresh the earnings calendar now
 ```
@@ -90,7 +92,8 @@ docker compose run --rm agent stockbot earnings                   # refresh the 
 **Every trading pass, for every profile:**
 
 1. Guards: paper account only (profile accounts always use Alpaca's paper endpoint), market open.
-2. Code-enforced exits, per profile: stop-loss (8% for Claude) and maximum hold (20 trading days).
+2. Code-enforced exits, per profile: stop-loss (8% for Claude), trailing stop (Rules: armed at
+   +10%, sells 5% off the high), the morning review's exits, and maximum hold (20 trading days).
 3. The strategy proposes trades.
 4. `agent/risk.py` applies the profile's hard limits:
    - Long only. Every trade must cite a real article about that stock.
@@ -102,6 +105,32 @@ docker compose run --rm agent stockbot earnings                   # refresh the 
 5. Orders are placed, and every decision, placed or blocked, is recorded with its reason, its
    source article, and the stock and SPY prices at that moment (for the report card).
 
+**News window.** The first pass of each day looks back to the previous pass (up to 96 hours),
+so after-hours, overnight, and weekend news is never skipped.
+
+**Rotation (Rules).** Sells happen only when they're needed. When a +4/+5 buy has no cash
+behind it, the weakest holding is sold to fund it: no +3 or better story in the last 2 trading
+days, and either lagging SPY over 3 trading days or held 5+ days with no fresh good news. The
+weakest news goes first, then the one lagging SPY most. The buy must score higher than that
+holding's latest news. At most one rotation per pass and 20% of account value per day. The buy
+waits for the sale to fill (up to 30 seconds) and is capped by the cash actually available.
+
+**Morning review (Rules)** at 9:00 AM ET checks every holding for overnight news since the last
+close, its pre-market gap, and earnings today or tomorrow. Exit at open: overnight news of -4
+or worse, or a gap down of 5%+ with negative news. Watch: a gap with no news behind it (those
+tend to recover), negative news, or earnings. The first pass sells the exits. The dashboard shows
+the review, and it notes when SPY is down enough pre-market to pause buys at the open.
+
+**Free-fall protection (all profiles).**
+- Buys and rotation pause while SPY is down 3%+ today, or the profile's account is down 5%+
+  today. Sells, stop-losses, and trailing stops keep working. The pause lifts by itself once the
+  drop recovers past the limit, and resets the next day. A dashboard banner says when it's on.
+- Stops are checked every 15 minutes between passes (9:45 to 3:55 ET), not only on the three
+  passes, so a fast drop is acted on within minutes. No AI, no buys. Needs a stop-loss or
+  trailing stop set.
+- Exchange-wide trading halts: orders placed during a halt wait or are rejected, and buys after a
+  sale that didn't fill are skipped and logged.
+
 **Earnings calendar.** With `ALPHAVANTAGE_API_KEY` set, upcoming report dates are pulled from
 Alpha Vantage once a day (one call, free tier). Without it, earnings blackouts are off.
 
@@ -110,6 +139,20 @@ Alpha Vantage once a day (one call, free tier). Without it, earnings blackouts a
 **Spend.** Every LLM call is logged with its profile, tokens, and cost. Each Claude-driven
 profile has its own monthly budget in `profiles.toml`, and `AGENT_MONTHLY_BUDGET_USD` caps all
 agent and briefing spend together. Scoring is tracked separately. The dashboard shows all three.
+
+**Settings tab** (`/settings`): every profile's limits are editable in the browser: on/off,
+pass times, trade caps, order and stock size caps, cash reserve, stop-loss, trailing stop, max
+days held, stop-check interval, free-fall pause limits, earnings blackout, morning review, the
+Claude profile's AI budget, and the rules profile's score thresholds, buy size, and rotation. `profiles.toml` holds the defaults; dashboard changes are stored in the database and
+override it, take effect at the next pass, and are listed in a change history so results can be
+read against the rules in force at the time. "Reset to profiles.toml" removes a profile's
+overrides. API key names, strategy, and model stay in the file. Set `WEB_PASSWORD`, since this
+page controls how the bots trade.
+
+**Exclude list** (`/exclude` on the dashboard): companies no profile will buy, whatever the
+news says. Add or remove a ticker with an optional note. Enforced in `agent/risk.py` before any
+order goes out, and excluded names are dropped from what the strategies consider. A profile that
+already holds an excluded stock can still sell it.
 
 **Compare page** (`/compare`) charts each profile's return against SPY buy-and-hold on the same
 axes, with a scoreboard: value, today, period return, edge over SPY, trades, blocked trades, and
@@ -176,7 +219,9 @@ stockbot stream --symbols AAPL,NVDA --no-score
 ## How it works
 
 **Ingest** (`ingest/news.py`). Alpaca's news feed already tags ticker symbols, so there is no
-scraping or regex. Articles are upserted by Alpaca's ID, and later edits from Alpaca replace
+scraping or regex. Benzinga also covers European and Asian companies (VOW3, 005930, 8058...).
+Those are stored but skipped for scoring, evaluation, and trading, using a list of tradable US
+listings that the scheduler refreshes from Alpaca once a day (`stockbot assets` to force it). Articles are upserted by Alpaca's ID, and later edits from Alpaca replace
 the stored copy. HTML is stripped to plain text.
 
 **Scoring** (`scoring/`). Works with Claude, OpenAI, or Mistral (`SCORER_PROVIDER` in `.env`,

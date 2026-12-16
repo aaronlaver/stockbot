@@ -55,3 +55,15 @@ def test_upsert_is_idempotent_and_applies_updates(session):
     assert art.symbol_list == ["AAPL", "TSLA"]
     assert session.scalar(select(func.count()).select_from(ArticleSymbol)) == 4
     assert latest_article_time(session) == ny(2026, 12, 2, 10, 0)
+
+
+def test_stream_watchdog():
+    from stockbot.ingest.watchdog import stalled
+    t = ny(2026, 12, 15, 11, 0)
+    assert stalled(t - timedelta(minutes=25), t - timedelta(hours=1), t)
+    assert not stalled(t - timedelta(minutes=5), t - timedelta(hours=1), t)          # recent news
+    assert not stalled(t - timedelta(minutes=25), t - timedelta(minutes=10), t)      # just restarted
+    night = ny(2026, 12, 15, 21, 0)
+    assert not stalled(night - timedelta(hours=3), night - timedelta(hours=5), night)  # after hours
+    sat = ny(2026, 12, 19, 11, 0)
+    assert not stalled(sat - timedelta(hours=3), sat - timedelta(hours=5), sat)        # weekend

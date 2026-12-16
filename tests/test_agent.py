@@ -101,7 +101,8 @@ def test_claude_profile_reads_raw_news_not_scores(seeded):
 
 
 def test_earnings_blackout_blocks_buy(seeded):
-    today = utcnow().astimezone(ny(2026, 1, 1, 0, 0).tzinfo).date()
+    from stockbot.timeutil import NY
+    today = utcnow().astimezone(NY).date()
     d = today + timedelta(days=1)
     while d.weekday() >= 5:
         d += timedelta(days=1)
@@ -355,3 +356,116 @@ def test_dashboard_profiles_and_compare(db_url, seeded):
     cmp = c.get("/compare").text
     assert "Scoreboard" in cmp and "SPY buy and hold" in cmp and "Claude analyst" in cmp and "Rules (inherited)" in cmp
     assert "<path" in cmp
+
+
+def test_shortlist_does_not_reward_coverage_volume(session):
+    """Ten roundup-style mentions of a mega-cap must not beat one story about a smaller company."""
+    now = utcnow()
+    items = [make_item(100 + i, symbols=("NVDA", "AMD"), created=now - timedelta(minutes=30 + i),
+                       headline=f"Chip stocks mixed {i}") for i in range(10)]
+    items.append(make_item(200, symbols=("SMID",), created=now - timedelta(hours=3), headline="SMID wins state contract"))
+    upsert_articles(session, items)
+    session.commit()
+    llm = FakeLLM(plan())
+    trade(session, make_profile("claude", "claude", options={"max_candidates": 1}), ClaudeStrategy(llm))
+    ctx = json.loads(llm.prompts[0].split("\n", 1)[1])
+    assert [c["symbol"] for c in ctx["candidates"]] == ["SMID"]
+
+
+def test_specific_story_listed_first_for_a_stock(session):
+    now = utcnow()
+    upsert_articles(session, [
+        make_item(1, symbols=("AMD", "NVDA"), created=now - timedelta(minutes=5), headline="Chip roundup"),
+        make_item(2, symbols=("AMD",), created=now - timedelta(hours=2), headline="AMD raises guidance"),
+    ])
+    session.commit()
+    llm = FakeLLM(plan())
+    trade(session, make_profile("claude", "claude"), ClaudeStrategy(llm))
+    amd = [c for c in json.loads(llm.prompts[0].split("\n", 1)[1])["candidates"] if c["symbol"] == "AMD"][0]
+    assert [n["headline"] for n in amd["news"]] == ["AMD raises guidance", "Chip roundup"]
+
+
+def test_exclude_list_blocks_buys_for_every_profile(seeded):
+    from stockbot import exclusions
+    exclusions.add(seeded, " amd ", "not for me")
+    # Claude: AMD never reaches the shortlist, and a buy is blocked in code anyway
+    llm = FakeLLM(plan(idea("AMD", amount=20, ids=(1,))))
+    broker, _ = trade(seeded, make_profile("claude", "claude"), ClaudeStrategy(llm))
+    ctx = json.loads(llm.prompts[0].split("\n", 1)[1])
+    assert "AMD" not in [c["symbol"] for c in ctx["candidates"]]
+    assert not any(p[0] == "AMD" for p in broker.placed)
+    blocked = seeded.scalars(select(Decision).where(Decision.symbol == "AMD")).one()
+    assert "AMD is on your exclude list" in blocked.reason
+    # Rules: no AMD buy proposed at all
+    rules_broker = FakeBroker()
+    execute(seeded, "rules", "trade", "2026-12-11 09:45", None,
+            lambda: run_trade(seeded, S, make_profile("rules", "rules"), rules_broker, RulesStrategy(), FakeMarket()))
+    assert not any(p[0] == "AMD" for p in rules_broker.placed)
+
+
+def test_exclude_list_allows_selling_a_held_stock(seeded):
+    from stockbot import exclusions
+    exclusions.add(seeded, "AAPL")
+    broker, _ = trade(seeded, make_profile("claude", "claude"), ClaudeStrategy(FakeLLM(plan(idea("AAPL", "sell", 0, 1.0, ids=(2,))))))
+    assert ("AAPL", "sell") in [(p[0], p[1]) for p in broker.placed]
+
+
+def test_exclude_page(db_url):
+    from fastapi.testclient import TestClient
+    from stockbot.web.app import create_app
+
+    c = TestClient(create_app(Settings(database_url=db_url), brokers={"claude": FakeBroker()},
+                              profiles=[make_profile("claude", "claude", name="Claude analyst")], market=None))
+    r = c.post("/exclude/add", data={"symbol": "aapl", "note": "privacy stance"}, follow_redirects=True)
+    assert "AAPL added" in r.text and "privacy stance" in r.text
+    assert "Currently held by Claude analyst" in r.text  # FakeBroker holds AAPL
+    assert "doesn&#39;t look like a ticker" in c.post("/exclude/add", data={"symbol": "not a ticker!"}, follow_redirects=True).text
+    r = c.post("/exclude/remove", data={"symbol": "AAPL"}, follow_redirects=True)
+    assert "AAPL removed" in r.text and "No tickers excluded." in r.text
+
+
+def test_rules_orders_sells_then_strongest_then_newest(session):
+    now = utcnow()
+    upsert_articles(session, [
+        make_item(1, symbols=("OLD4",), created=now - timedelta(hours=3)),
+        make_item(2, symbols=("NEW4",), created=now - timedelta(hours=1)),
+        make_item(3, symbols=("BIG5",), created=now - timedelta(hours=2)),
+    ])
+    session.commit()
+    from stockbot.scoring import score_article
+    from stockbot.db import Article
+    for aid, sent in ((1, 4), (2, 4), (3, 5)):
+        score_article(session, session.get(Article, aid), FakeScorer(sentiment=sent), 6)
+    broker = FakeBroker()
+    execute(session, "rules", "trade", "2026-12-11 09:45", None,
+            lambda: run_trade(session, S, make_profile("rules", "rules", max_trades_per_run=2), broker, RulesStrategy(), FakeMarket()))
+    assert [p[0] for p in broker.placed] == ["BIG5", "NEW4"]  # +5 first, then the newer +4; OLD4 blocked
+
+
+def test_new_account_has_no_fake_day_change():
+    from stockbot.broker import AccountSummary
+    a = AccountSummary(True, "ACTIVE", 200.0, 0.0, 200.0, 200.0, 0.0)
+    assert a.is_new and a.day_change == 0.0 and a.day_change_pct is None
+    b = AccountSummary(True, "ACTIVE", 201.0, 200.0, 1.0, 1.0, 200.0)
+    assert not b.is_new and b.day_change == 1.0
+
+
+def test_dashboard_rereads_profiles_each_request(db_url, tmp_path):
+    from fastapi.testclient import TestClient
+    from stockbot.web.app import create_app
+    cfg = tmp_path / "profiles.toml"
+    cfg.write_text("""
+[profiles.claude]
+name = "Claude analyst"
+strategy = "claude"
+enabled = true
+
+[profiles.rules]
+name = "Rules"
+strategy = "rules"
+enabled = false
+""")
+    c = TestClient(create_app(Settings(database_url=db_url, profiles_file=str(cfg)), market=None))
+    assert "This profile is off" in c.get("/?p=rules").text
+    cfg.write_text(cfg.read_text().replace("enabled = false", "enabled = true"))
+    assert "This profile is off" not in c.get("/?p=rules").text  # picked up without restarting

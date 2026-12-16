@@ -19,7 +19,7 @@ from stockbot.broker import (
     OrderRow,
 )
 from stockbot.db.models import AgentRun, Article, Decision, ForwardReturn, Score, ScoreJob
-from stockbot.timeutil import UTC as UTC_, ensure_utc, utcnow
+from stockbot.timeutil import NY, UTC as UTC_, ensure_utc, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -73,8 +73,10 @@ class Dashboard:
     top_signals: list[Signal] = field(default_factory=list)
     health: Health = field(default_factory=Health)
     briefing: AgentRun | None = None
+    morning: AgentRun | None = None
     older_briefings: list[AgentRun] = field(default_factory=list)
     last_trade_run: AgentRun | None = None
+    buy_pause: str | None = None  # free-fall protection tripped on today's latest pass
     decisions: list[Decision] = field(default_factory=list)
     spend: dict[str, float] = field(default_factory=dict)
     profile_spend: float = 0.0
@@ -162,7 +164,11 @@ def health(session: Session, clock: MarketClock | None, now: datetime) -> Health
     h.latest_ingested = ensure_utc(latest[1]) if latest[1] else None
     ls = session.scalar(select(func.max(Score.created_at)))
     h.latest_scored = ensure_utc(ls) if ls else None
-    h.jobs = dict(session.execute(select(ScoreJob.status, func.count()).group_by(ScoreJob.status)).all())
+    from stockbot.scoring.schema import PROMPT_VERSION
+
+    h.jobs = dict(session.execute(
+        select(ScoreJob.status, func.count()).where(ScoreJob.prompt_version == PROMPT_VERSION).group_by(ScoreJob.status)
+    ).all())
     h.forward_returns = (
         session.scalar(select(func.count()).select_from(ForwardReturn).where(ForwardReturn.status == "ok")) or 0
     )
@@ -174,7 +180,14 @@ def health(session: Session, clock: MarketClock | None, now: datetime) -> Health
     failed = h.jobs.get("failed", 0)
     done = h.jobs.get("done", 0)
     if failed and failed > max(5, done * 0.1):
-        h.warnings.append(f"{failed} articles failed scoring. Check OPENAI_API_KEY and SCORER_MODEL.")
+        sample = session.scalar(
+            select(ScoreJob.last_error).where(ScoreJob.prompt_version == PROMPT_VERSION, ScoreJob.status == "failed")
+            .order_by(ScoreJob.updated_at.desc()).limit(1)
+        )
+        h.warnings.append(
+            f"{failed} articles failed scoring. Check SCORER_PROVIDER, its API key, and SCORER_MODEL in .env. "
+            f"Latest error: {(sample or 'unknown')[:200]}"
+        )
     return h
 
 
@@ -190,7 +203,9 @@ def build_dashboard(session: Session, broker: Broker | None, now: datetime | Non
             d.account = broker.account()
             d.clock = broker.clock()
             d.holdings = sorted(broker.holdings(), key=lambda h: h.unrealized_plpc, reverse=True)
-            d.equity = broker.equity_history("1M")
+            # Skip the $0 days before the account was funded
+            d.equity = with_live_point([pt for pt in broker.equity_history("1M") if pt.equity > 0],
+                                       d.account.equity, now)
             orders = broker.orders(limit=50)
         except Exception as e:
             log.warning("broker unavailable: %s", e)
@@ -228,6 +243,13 @@ def build_dashboard(session: Session, broker: Broker | None, now: datetime | Non
         select(AgentRun).where(AgentRun.kind == "trade", AgentRun.profile == profile_id)
         .order_by(AgentRun.started_at.desc()).limit(1)
     ).first()
+    if d.last_trade_run is not None and d.last_trade_run.detail and \
+            ensure_utc(d.last_trade_run.started_at).astimezone(NY).date() == now.astimezone(NY).date():
+        d.buy_pause = d.last_trade_run.detail.get("buy_pause")
+    d.morning = session.scalars(
+        select(AgentRun).where(AgentRun.kind == "premarket", AgentRun.profile == profile_id, AgentRun.status == "ok")
+        .order_by(AgentRun.started_at.desc()).limit(1)
+    ).first()
     d.decisions = list(session.scalars(
         select(Decision).where(Decision.profile == profile_id, Decision.created_at >= now - timedelta(days=7))
         .order_by(Decision.created_at.desc()).limit(30)
@@ -237,6 +259,18 @@ def build_dashboard(session: Session, broker: Broker | None, now: datetime | Non
 
     d.profile_spend = spend_this_month_for(session, profile_id, ("agent",), now)
     return d
+
+
+def with_live_point(points: list[EquityPoint], equity: float, now: datetime) -> list[EquityPoint]:
+    """Alpaca's daily history stops at the last close, so end the line at the live account value.
+    Replaces any point already dated today so there is one per day."""
+    if equity <= 0:
+        return points
+    from stockbot.timeutil import NY as _NY
+
+    today = now.astimezone(_NY).date()
+    kept = [pt for pt in points if pt.ts.astimezone(_NY).date() < today]
+    return kept + [EquityPoint(now, equity)]
 
 
 def equity_svg_path(points: list[EquityPoint], width: int = 640, height: int = 140, pad: int = 6) -> str:
@@ -327,7 +361,7 @@ def build_compare(session: Session, profiles, brokers: dict, spy_bars: list | No
             try:
                 acct = b.account()
                 r.value, r.day_pct = acct.equity, acct.day_change_pct
-                hist = [pt for pt in b.equity_history(period) if pt.equity > 0]
+                hist = with_live_point([pt for pt in b.equity_history(period) if pt.equity > 0], acct.equity, now)
                 if hist:
                     base = hist[0].equity
                     r.series = [(pt.ts, pt.equity / base - 1) for pt in hist]

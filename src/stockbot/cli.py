@@ -226,8 +226,11 @@ def _cycle(s: Settings, first_run_days: int, score_limit: int, eval_limit: int) 
     from stockbot.evaluation import run_evaluation
     from stockbot.ingest import latest_article_time
     from stockbot.scoring import run_scoring
+    from stockbot import assets
 
     now = utcnow()
+    with session_scope(s.database_url) as session:
+        assets.refresh_if_stale(session, s.alpaca_api_key, s.alpaca_secret_key, now)
     with session_scope(s.database_url) as session:
         latest = latest_article_time(session)
     # Overlap by an hour so articles Alpaca publishes late or updates are picked up
@@ -267,7 +270,29 @@ def stream(
     source = _news_source(s)
     scorer = _scorer(s) if score_live else None
 
+    import os
+    import threading
+
+    from stockbot.ingest.watchdog import STALL_MINUTES, stalled
+
+    started = utcnow()
+    last_seen = {"at": started}
+
+    def watchdog() -> None:
+        """A websocket can go quiet without disconnecting. If nothing arrives for a while during
+        market hours, exit so Docker restarts the container with a fresh connection."""
+        while True:
+            threading.Event().wait(60)
+            now = utcnow()
+            if stalled(last_seen["at"], started, now):
+                log.warning("no news for %d+ minutes during market hours; restarting the stream", STALL_MINUTES)
+                logging.shutdown()
+                os._exit(3)
+
+    threading.Thread(target=watchdog, daemon=True, name="stream-watchdog").start()
+
     def on_item(item) -> None:
+        last_seen["at"] = utcnow()
         with session_scope(s.database_url) as session:
             new, _ = upsert_articles(session, [item])
             session.commit()
@@ -316,6 +341,26 @@ def _run_trade_job(session, s: Settings, p, market, now=None):
     return lambda: run_trade(session, s, p, broker, strategy_for(p, s), market, now)
 
 
+def _run_premarket_job(session, s: Settings, p, market, now=None):
+    from stockbot.agent import RunResult, run_premarket
+    from stockbot.agent.service import profile_broker
+
+    broker = profile_broker(p)
+    if broker is None:
+        return lambda: RunResult("skipped", f"No Alpaca keys for profile {p.id} ({p.alpaca_key_env}).")
+    return lambda: run_premarket(session, s, p, broker, market, now)
+
+
+def _run_guard_job(session, s: Settings, p, market, now=None):
+    from stockbot.agent import RunResult, run_guard
+    from stockbot.agent.service import profile_broker
+
+    broker = profile_broker(p)
+    if broker is None:
+        return lambda: RunResult("skipped", f"No Alpaca keys for profile {p.id} ({p.alpaca_key_env}).")
+    return lambda: run_guard(session, s, p, broker, market, now)
+
+
 def _run_briefing_job(session, s: Settings, profiles, market):
     from stockbot.agent import run_briefing
     from stockbot.agent.service import briefing_llm, profile_broker
@@ -337,15 +382,15 @@ def list_profiles() -> None:
 
 @app.command("agent")
 def agent_once(
-    kind: Annotated[str, typer.Argument(help="trade or briefing")] = "trade",
-    profile: Annotated[Optional[str], typer.Option(help="Profile id for a trade pass (default: first enabled)")] = None,
+    kind: Annotated[str, typer.Argument(help="trade, premarket (morning review), guard (stop check), or briefing")] = "trade",
+    profile: Annotated[Optional[str], typer.Option(help="Profile id for a trade pass or review (default: first enabled)")] = None,
 ) -> None:
     """Run one pass right now, outside the schedule. Trades only if the market is open."""
     from stockbot.agent import ALL, execute, get_profile
     from stockbot.agent.service import all_profiles, market_data
 
-    if kind not in ("trade", "briefing"):
-        raise typer.BadParameter("kind must be trade or briefing")
+    if kind not in ("trade", "premarket", "guard", "briefing"):
+        raise typer.BadParameter("kind must be trade, premarket, guard, or briefing")
     s = get_settings()
     _setup(s, "agent")
     profiles = all_profiles(s)
@@ -356,6 +401,14 @@ def agent_once(
             p = get_profile(profiles, profile)
             run = execute(session, p.id, "trade", slot, p.model if p.strategy == "claude" else None,
                           _run_trade_job(session, s, p, market))
+        elif kind == "guard":
+            p = get_profile(profiles, profile)
+            run = execute(session, p.id, "guard", slot, None, _run_guard_job(session, s, p, market))
+        elif kind == "premarket":
+            p = get_profile(profiles, profile)
+            run = execute(session, p.id, "premarket", slot, None, _run_premarket_job(session, s, p, market))
+            for h in (run.detail or {}).get("holdings", []):
+                typer.echo(f"  {h['symbol']:6} {h['verdict']:5} {h['reason']}")
         else:
             run = execute(session, ALL, "briefing", slot, s.agent_model,
                           _run_briefing_job(session, s, [p for p in profiles if p.active], market))
@@ -413,6 +466,10 @@ def agent_loop(
                             p = by_id[pid]
                             execute(session, pid, kind, slot, p.model if p.strategy == "claude" else None,
                                     _run_trade_job(session, s, p, market))
+                        elif kind == "premarket":
+                            execute(session, pid, kind, slot, None, _run_premarket_job(session, s, by_id[pid], market))
+                        elif kind == "guard":
+                            execute(session, pid, kind, slot, None, _run_guard_job(session, s, by_id[pid], market))
                         elif active:
                             execute(session, pid, kind, slot, s.agent_model,
                                     _run_briefing_job(session, s, active, market))
@@ -420,6 +477,19 @@ def agent_loop(
                 log.exception("agent schedule check failed")
         stop.wait(check_every)
     log.info("agent stopped")
+
+
+@app.command("assets")
+def assets_refresh() -> None:
+    """Reload the list of tradable US stocks from Alpaca now."""
+    from stockbot import assets
+
+    s = get_settings()
+    _setup(s)
+    s.require_alpaca()
+    with session_scope(s.database_url) as session:
+        n = assets.refresh(session, assets.fetch(s.alpaca_api_key, s.alpaca_secret_key))
+    typer.echo(f"Stored {n} US-listed symbols.")
 
 
 @app.command("earnings")

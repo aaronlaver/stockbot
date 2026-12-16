@@ -25,7 +25,7 @@ from stockbot.agent.market import Features, compute_features, market_regime
 from stockbot.agent.risk import Idea
 from stockbot.agent.schema import TradePlan
 from stockbot.agent.strategies.base import PassInput, Proposal
-from stockbot.db.models import Article, Decision
+from stockbot.db.models import AgentRun, Article, Decision
 from stockbot.timeutil import NY, ensure_utc
 
 log = logging.getLogger(__name__)
@@ -99,13 +99,32 @@ class ClaudeStrategy:
     def _news(self, pi: PassInput) -> dict[str, list[Article]]:
         hours = float(pi.profile.options.get("news_hours", 24))
         since = pi.now - timedelta(hours=hours)
+        # First pass of the day reaches back to the previous pass, so Friday-evening and weekend
+        # news isn't skipped on Monday (capped at 96 hours).
+        last = pi.session.scalar(
+            select(AgentRun.started_at)
+            .where(AgentRun.profile == pi.profile.id, AgentRun.kind == "trade", AgentRun.status == "ok")
+            .order_by(AgentRun.started_at.desc()).limit(1)
+        )
+        if last is not None and ensure_utc(last).astimezone(NY).date() < pi.now.astimezone(NY).date():
+            since = min(since, max(ensure_utc(last), pi.now - timedelta(hours=96)))
+        from stockbot.assets import is_us, us_symbols
+
+        known = us_symbols(pi.session)
         by_symbol: dict[str, list[Article]] = {}
+        self._specific: set[tuple[int, str]] = set()  # (article, symbol) where it's the only US stock tagged
         for a in pi.session.scalars(select(Article).where(Article.created_at >= since).order_by(Article.created_at.desc())):
             syms = a.symbol_list
             if not syms or len(syms) > pi.settings.max_symbols_per_article:
                 continue
-            for sym in syms:
+            us = [sym for sym in syms if is_us(sym, known)]
+            for sym in us:
                 by_symbol.setdefault(sym, []).append(a)
+                if len(us) == 1:
+                    self._specific.add((a.id, sym))
+        # Company-specific stories first, then newest, within each stock
+        for sym, arts in by_symbol.items():
+            arts.sort(key=lambda a: ((a.id, sym) in self._specific, ensure_utc(a.created_at)), reverse=True)
         return by_symbol
 
     def _positions(self, pi: PassInput) -> dict[str, dict]:
@@ -182,13 +201,19 @@ class ClaudeStrategy:
         min_px = float(o.get("min_price", 5.0))
         default_dv = 20_000_000 if pi.settings.alpaca_data_feed == "sip" else 500_000
         min_dv = float(o.get("min_dollar_volume", default_dv))
-        liquid = [s for s in news if s not in held and s in feats and feats[s].price >= min_px
+        from stockbot.exclusions import excluded as excluded_symbols
+
+        skip = excluded_symbols(pi.session)
+        liquid = [s for s in news if s not in held and s not in skip and s in feats and feats[s].price >= min_px
                   and (feats[s].avg_dollar_volume_20d or 0) >= min_dv]
-        # Most-covered and most recent news first
+        # Each stock counts once, however much coverage it gets: stocks with a story specifically
+        # about them come first, then the most recent story. Volume of coverage doesn't help a
+        # stock's chances, so heavily covered names can't crowd out one real story elsewhere.
         def rank(sym):
             arts = news[sym]
-            newest = max(ensure_utc(a.created_at) for a in arts)
-            return (len(arts), newest)
+            specific = [a for a in arts if (a.id, sym) in self._specific]
+            newest = max(ensure_utc(a.created_at) for a in (specific or arts))
+            return (bool(specific), newest)
         candidates = sorted(liquid, key=rank, reverse=True)[: int(o.get("max_candidates", 20))]
 
         cal = earn.upcoming(pi.session, sorted(set(candidates) | set(held)), pi.now)

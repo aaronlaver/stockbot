@@ -13,6 +13,7 @@ from stockbot.broker import AccountSummary, AssetInfo, Holding
 class Idea:
     trade: TradeIdea
     forced: bool = False  # code-enforced exit (stop-loss, time stop): skips article and count limits
+    rotation: bool = False  # sold to fund a stronger buy: counts toward limits, cites the buy's article
 
 
 @dataclass
@@ -42,6 +43,8 @@ class RiskState:
     symbols_by_article: dict[int, set[str]]
     universe: set[str] | None = None  # if set, buys must be in it
     earnings_days_away: dict[str, int] = field(default_factory=dict)
+    excluded: set[str] = field(default_factory=set)  # owner's do-not-buy list
+    buy_pause: str | None = None  # free-fall protection: why buys (and rotation) are paused
 
 
 def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> list[Verdict]:
@@ -55,7 +58,7 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
 
     for item in ideas:
         t = item.trade.model_copy(update={"symbol": item.trade.symbol.strip().upper()})
-        item = Idea(t, item.forced)
+        item = Idea(t, item.forced, item.rotation)
         sym = t.symbol
 
         def reject(note: str) -> None:
@@ -76,6 +79,9 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
             if sym in selling:
                 reject(f"already selling {sym} this run")
                 continue
+            if item.rotation and state.buy_pause:
+                reject(f"not rotating, buys are paused: {state.buy_pause}")
+                continue
             if not item.forced:
                 if sym in state.bought_today:
                     reject("bought earlier today; not selling it the same day")
@@ -86,7 +92,7 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
                 if state.trades_today + approved >= p.max_trades_per_day:
                     reject(f"limit of {p.max_trades_per_day} trades per day reached")
                     continue
-                if not _cited(t, state):
+                if not item.rotation and not _cited(t, state):
                     reject("no supporting article about this stock among the news provided")
                     continue
             frac = 1.0 if item.forced else min(1.0, max(0.0, float(t.sell_fraction)))
@@ -100,10 +106,17 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
             selling.add(sym)
             if not item.forced:
                 approved += 1
+            cash += qty * held.current_price  # proceeds; the runner waits for the fill before buying
             out.append(Verdict(item, True, "", qty=qty, article_ids=_cited(t, state)))
             continue
 
         # buy
+        if state.buy_pause:
+            reject(f"buys paused: {state.buy_pause}")
+            continue
+        if sym in state.excluded:
+            reject(f"{sym} is on your exclude list")
+            continue
         if approved >= p.max_trades_per_run:
             reject(f"limit of {p.max_trades_per_run} trades per run reached")
             continue
