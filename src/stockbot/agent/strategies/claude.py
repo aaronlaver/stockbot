@@ -54,7 +54,8 @@ need to manage those.
 - Avoid churn: don't reverse a recent decision without new information.
 
 Your report card shows how your past decisions did against SPY. Learn from it, and if your \
-picks have been trailing SPY, be more selective.
+picks have been trailing SPY, be more selective. An empty or short report card is not a reason \
+for extra caution: it only fills in when you trade. Judge each candidate on its own evidence.
 
 Rules:
 - Only trade symbols listed in holdings or candidates. Long only: buy, or sell what's held.
@@ -108,23 +109,33 @@ class ClaudeStrategy:
         )
         if last is not None and ensure_utc(last).astimezone(NY).date() < pi.now.astimezone(NY).date():
             since = min(since, max(ensure_utc(last), pi.now - timedelta(hours=96)))
-        from stockbot.assets import is_us, us_symbols
+        from stockbot.assets import article_text, company_names, is_us, names_company, us_symbols
 
         known = us_symbols(pi.session)
         by_symbol: dict[str, list[Article]] = {}
         self._specific: set[tuple[int, str]] = set()  # (article, symbol) where it's the only US stock tagged
-        for a in pi.session.scalars(select(Article).where(Article.created_at >= since).order_by(Article.created_at.desc())):
+        # (article, symbol) where the story never names the company: usually a different company's
+        # news tagged with this ticker. Kept out of the candidate ranking and the prompt.
+        self._off_name: set[tuple[int, str]] = set()
+        arts_all = list(pi.session.scalars(select(Article).where(Article.created_at >= since)
+                                          .order_by(Article.created_at.desc())))
+        names = company_names(pi.session, {sym for a in arts_all for sym in a.symbol_list})
+        for a in arts_all:
             syms = a.symbol_list
             if not syms or len(syms) > pi.settings.max_symbols_per_article:
                 continue
             us = [sym for sym in syms if is_us(sym, known)]
+            text = article_text(a)
             for sym in us:
                 by_symbol.setdefault(sym, []).append(a)
-                if len(us) == 1:
+                if names_company(text, sym, names.get(sym)) is False:
+                    self._off_name.add((a.id, sym))
+                elif len(us) == 1:
                     self._specific.add((a.id, sym))
-        # Company-specific stories first, then newest, within each stock
+        # Stories that name the company first, then company-specific ones, then newest
         for sym, arts in by_symbol.items():
-            arts.sort(key=lambda a: ((a.id, sym) in self._specific, ensure_utc(a.created_at)), reverse=True)
+            arts.sort(key=lambda a: ((a.id, sym) not in self._off_name, (a.id, sym) in self._specific,
+                                     ensure_utc(a.created_at)), reverse=True)
         return by_symbol
 
     def _positions(self, pi: PassInput) -> dict[str, dict]:
@@ -204,8 +215,10 @@ class ClaudeStrategy:
         from stockbot.exclusions import excluded as excluded_symbols
 
         skip = excluded_symbols(pi.session)
-        liquid = [s for s in news if s not in held and s not in skip and s in feats and feats[s].price >= min_px
-                  and (feats[s].avg_dollar_volume_20d or 0) >= min_dv]
+        # A stock whose stories never name it isn't a candidate (still shown if held)
+        on_name = {s for s, arts in news.items() if any((a.id, s) not in self._off_name for a in arts)}
+        liquid = [s for s in news if s in on_name and s not in held and s not in skip and s in feats
+                  and feats[s].price >= min_px and (feats[s].avg_dollar_volume_20d or 0) >= min_dv]
         # Each stock counts once, however much coverage it gets: stocks with a story specifically
         # about them come first, then the most recent story. Volume of coverage doesn't help a
         # stock's chances, so heavily covered names can't crowd out one real story elsewhere.
@@ -223,7 +236,7 @@ class ClaudeStrategy:
             return [{
                 "article_id": a.id, "hours_ago": round((pi.now - ensure_utc(a.created_at)).total_seconds() / 3600, 1),
                 "headline": a.headline[:200], "summary": (a.summary or a.content or "")[:300],
-            } for a in news.get(sym, [])[:limit]]
+            } for a in [x for x in news.get(sym, []) if (x.id, sym) not in self._off_name][:limit]]
 
         eq = pi.account.equity or 1.0
         payload = {

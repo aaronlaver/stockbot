@@ -79,9 +79,15 @@ class RulesStrategy:
         known = us_symbols(pi.session)
         skip = excluded_symbols(pi.session)
         held = {h.symbol for h in pi.holdings}
+        from stockbot.assets import article_text, company_names, names_company
+
+        names = company_names(pi.session, {s.symbol for s, _ in rows})
         best: dict[str, tuple[Score, Article]] = {}
         for s, a in rows:
             if s.symbol in pi.exiting or not is_us(s.symbol, known):
+                continue
+            # A buy needs a story that actually names the company; bad news still counts for sells
+            if s.sentiment > 0 and names_company(article_text(a), s.symbol, names.get(s.symbol)) is False:
                 continue
             cur = best.get(s.symbol)
             if cur is None or abs(s.sentiment) > abs(cur[0].sentiment):

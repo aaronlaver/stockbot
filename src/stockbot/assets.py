@@ -4,6 +4,7 @@ for scoring, evaluation, and trading."""
 
 from __future__ import annotations
 
+import re
 import logging
 import time
 from datetime import datetime
@@ -87,3 +88,51 @@ def _key(session: Session) -> str:
 
 def is_us(symbol: str, known: frozenset[str] | None) -> bool:
     return known is None or symbol in known
+
+
+# ---------------------------------------------------------------- does a story name the company?
+
+# Words too common in company names to identify one
+_GENERIC = frozenset("""
+inc incorporated corp corporation co company companies ltd limited plc llc lp holdings holding group
+the and of de sa nv ag se trust fund etf shares share class common stock ordinary depositary american
+international global national united first new general capital financial bancorp bank banc energy
+technologies technology systems solutions services industries partners resources therapeutics
+pharmaceuticals biosciences sciences health healthcare medical brands enterprises acquisition corp.
+""".split())
+_WORD = re.compile(r"[A-Za-z][A-Za-z0-9&'\-]+")
+
+
+def company_names(session: Session, symbols) -> dict[str, str]:
+    """Short company names for these symbols ('Alphabet Inc.'), where known."""
+    from stockbot.exclusions import short_name
+
+    symbols = list(symbols)
+    if not symbols:
+        return {}
+    return {s: short_name(n) for s, n in session.execute(
+        select(USAsset.symbol, USAsset.name).where(USAsset.symbol.in_(symbols))) if n}
+
+
+def name_words(name: str) -> list[str]:
+    return [w for w in (m.group(0).strip("'-").lower() for m in _WORD.finditer(name))
+            if len(w) >= 3 and w not in _GENERIC]
+
+
+def names_company(text: str, symbol: str, name: str | None) -> bool | None:
+    """True if the text mentions the ticker or a distinctive word of the company's name, False if
+    it mentions neither (likely a story about a different company that was tagged with this
+    ticker), None if we don't know the company's name."""
+    if re.search(r"(?<![A-Za-z0-9])\$?" + re.escape(symbol) + r"(?![A-Za-z0-9])", text):
+        return True
+    if not name:
+        return None
+    words = name_words(name)
+    if not words:
+        return None
+    low = text.lower()
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", low) for w in words)
+
+
+def article_text(a) -> str:
+    return " ".join(x for x in (a.headline, a.summary or "", (a.content or "")[:3000]) if x)
