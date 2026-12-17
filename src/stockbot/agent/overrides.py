@@ -90,7 +90,7 @@ class Field:
         return f"{v:g}%" if self.kind == "pct" else f"{v:g}"
 
 
-OPTION_DEFAULTS = {
+OPTION_DEFAULTS = {"skip_acquisition_targets": True, "sell_acquisition_targets": True, "offering_no_buy_days": 3, 
     "buy_threshold": 4, "sell_threshold": -4, "buy_pct": 0.10,
     "rotation": True, "rotation_day_pct": 0.20, "rotation_trend_days": 3, "rotation_stale_days": 5,
     "rotation_quiet_days": 2,
@@ -122,6 +122,14 @@ FIELDS: list[Field] = [
     Field("buy_pct", "Size of each buy", "pct", "Share of account value per buy.", 0.5, 100, ("rules",), True),
     Field("rotation", "Rotate to fund buys", "bool", "When a qualifying buy has no cash, sell the weakest holding to fund it.",
           strategies=("rules",), option=True),
+    Field("skip_acquisition_targets", "Don't buy takeover targets", "bool",
+          "Skip a stock with a takeover offer in the last 30 days. Buying the acquirer is still allowed.",
+          strategies=("rules",), option=True),
+    Field("sell_acquisition_targets", "Sell holdings that get a takeover offer", "bool",
+          "Take the jump at the next pass instead of holding for the small spread until the deal closes.",
+          strategies=("rules",), option=True),
+    Field("offering_no_buy_days", "No buys after a stock offering", "int",
+          "Trading days after a company announces it's selling new shares. 0 = off.", 0, 30, ("rules",), True),
     Field("rotation_day_pct", "Max rotated per day", "pct", "Share of account value sold for rotation per day.", 0, 100, ("rules",), True),
     Field("rotation_trend_days", "Trend window", "int", "Trading days used to compare a holding with SPY.", 1, 20, ("rules",), True),
     Field("rotation_stale_days", "Stale after", "int", "Trading days held with no fresh good news.", 1, 60, ("rules",), True),

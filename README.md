@@ -115,6 +115,17 @@ weakest news goes first, then the one lagging SPY most. The buy must score highe
 holding's latest news. At most one rotation per pass and 20% of account value per day. The buy
 waits for the sale to fill (up to 30 seconds) and is capped by the cash actually available.
 
+**Deal news (Rules).** Every score has a category (earnings, guidance, analyst rating,
+acquisition target, acquirer, other merger news, stock offering, capital markets, contract or
+partnership, product, legal or regulatory, management, market or sector, other). Rules uses it:
+- No buys of a company with a takeover offer in the last 30 days. Its price has already jumped
+  toward the offer. Buying the acquirer is still allowed.
+- A holding that becomes a takeover target is sold at the next pass, taking the jump instead of
+  holding for the small spread until the deal closes.
+- No buys for 3 trading days after a company announces a stock offering (dilution).
+Each is a setting in the Settings tab. Scores from before categories were split (prompt v2) used
+one merger category for both sides; a strongly positive one (+4/+5) counts as the target.
+
 **Morning review (Rules)** at 9:00 AM ET checks every holding for overnight news since the last
 close, its pre-market gap, and earnings today or tomorrow. Exit at open: overnight news of -4
 or worse, or a gap down of 5%+ with negative news. Watch: a gap with no news behind it (those
@@ -268,9 +279,10 @@ strong-negative spread. Filter by relevance, novelty, confidence, or prompt vers
 
 ## Changing the prompt
 
-Bump `PROMPT_VERSION` in `scoring/schema.py` whenever the prompt or schema changes. Every
-article becomes eligible for scoring again under the new version, old scores are kept, and
-`stockbot report --prompt-version v2` compares versions on the same articles.
+Bump `PROMPT_VERSION` in `scoring/schema.py` whenever the prompt or schema changes. The new
+version scores new articles only; articles an earlier version already scored keep that score, so
+a prompt change doesn't rescore (and pay for) the whole history. `stockbot report --prompt-version v3`
+shows one version's results.
 
 ## Schema changes
 
@@ -297,8 +309,8 @@ and data that isn't ready yet.
   in Bot health after a day for your real volume.
 - To switch providers, change `SCORER_PROVIDER` (and the matching key) and restart. Each score
   records the model that made it, so data from different models stays separable.
-- To compare models fairly, bump `PROMPT_VERSION` when you switch, let both collect for a few
-  weeks, and compare with `stockbot report --prompt-version`.
+- To compare models fairly, bump `PROMPT_VERSION` when you switch, let the new one collect for a
+  few weeks, and compare periods with `stockbot report --prompt-version`.
 - Alpaca's free market data plan is rate limited. The client backs off on rate-limit errors,
   and the evaluator caches bars within a run.
 - IEX data covers a slice of total volume. Fine for measuring direction; switch

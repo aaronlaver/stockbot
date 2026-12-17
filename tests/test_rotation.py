@@ -18,10 +18,10 @@ S = Settings(database_url="sqlite://", alpaca_paper=True)
 NOW = ny(2026, 12, 16, 10, 0)  # Wednesday
 
 
-def news(session, sym, sentiment, created, id_, headline=None):
+def news(session, sym, sentiment, created, id_, headline=None, event_type="earnings"):
     upsert_articles(session, [make_item(id_, symbols=(sym,), created=created, headline=headline or f"{sym} story {id_}")])
     session.commit()
-    run_scoring(session, FakeScorer(sentiment=sentiment), 6, 3)
+    run_scoring(session, FakeScorer(sentiment=sentiment, event_type=event_type), 6, 3)
 
 
 def bought(session, profile, sym, when, price=100.0):

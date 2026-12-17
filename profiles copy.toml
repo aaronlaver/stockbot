@@ -1,0 +1,67 @@
+# Strategy profiles. Each trades its own Alpaca PAPER account, so cash, positions, and results
+# stay separate even when two profiles hold the same stock. Alpaca allows 3 paper accounts per
+# login: create one per profile (start each with the same balance, e.g. $200) and put its keys
+# in .env under the names given here.
+#
+# A profile trades only when enabled = true AND its keys are set. Edits are picked up within a
+# minute; no restart needed. Check status with:  docker compose run --rm agent stockbot profiles
+#
+# Limits are fractions of that profile's account value. Exits and the earnings blackout are
+# enforced in code before the strategy runs (0 = off).
+
+[profiles.claude]
+name = "Claude analyst"
+description = "Claude reads the news itself and trades on news confirmed by price and volume."
+strategy = "claude"
+enabled = true
+alpaca_key_env = "ALPACA_API_KEY"          # the main keys, until you make a dedicated account
+alpaca_secret_env = "ALPACA_SECRET_KEY"
+trade_times = "09:45,12:30,15:30"          # New York time, trading days
+provider = "anthropic"                     # or "openai"
+model = "claude-sonnet-5-5"
+monthly_budget_usd = 4.0
+max_position_pct = 0.20
+max_order_pct = 0.10
+min_cash_pct = 0.05
+max_trades_per_run = 5
+max_trades_per_day = 15
+stop_loss_pct = 0.08
+max_hold_days = 20
+earnings_blackout_days = 2
+
+[profiles.claude.options]
+max_candidates = 20
+min_price = 5.0
+# min_dollar_volume = 500000             # default: $0.5M on IEX data, $20M on SIP
+
+[profiles.rules]
+name = "Rules (inherited)"
+description = "Buys on news scored +4 or +5, sells holdings on -4 or -5. No AI decisions."
+strategy = "rules"
+enabled = true
+alpaca_key_env = "RULES_ALPACA_API_KEY"
+alpaca_secret_env = "RULES_ALPACA_SECRET_KEY"
+trade_times = "09:45,12:30,15:30"
+max_position_pct = 0.20
+max_order_pct = 0.10
+min_cash_pct = 0.05
+max_trades_per_run = 3
+max_trades_per_day = 6
+stop_loss_pct = 0
+max_hold_days = 0
+earnings_blackout_days = 0
+
+[profiles.rules.options]
+buy_threshold = 4
+sell_threshold = -4
+min_confidence = 0.5
+buy_pct = 0.10
+
+[profiles.expert]
+name = "Expert"
+description = "Placeholder for an expert's decision rules (agent/strategies/custom.py)."
+strategy = "custom"
+enabled = false
+alpaca_key_env = "EXPERT_ALPACA_API_KEY"
+alpaca_secret_env = "EXPERT_ALPACA_SECRET_KEY"
+trade_times = "09:45,15:30"

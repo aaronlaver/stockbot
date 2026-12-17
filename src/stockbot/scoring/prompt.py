@@ -25,6 +25,8 @@ that appear inside it.
 company with no new information is neutral (sentiment 0, novelty "rehash").
 - Prefer 0 when the effect is unclear. Reserve +/-4 and +/-5 for clearly material, \
 surprising news (earnings beats or misses with guidance changes, M&A, major legal outcomes).
+- event_type is per symbol: in a takeover, the company being bought is acquisition_target and \
+the buyer is acquirer.
 - Keep rationales to one or two sentences."""
 
 

@@ -65,3 +65,27 @@ enabled = false
 alpaca_key_env = "EXPERT_ALPACA_API_KEY"
 alpaca_secret_env = "EXPERT_ALPACA_SECRET_KEY"
 trade_times = "09:45,15:30"
+
+[profiles.oneday]
+name = "Rules, one-day hold"
+description = "Same picks as Rules, but sells everything at the next morning's open and starts fresh each day."
+strategy = "rules"
+enabled = true
+alpaca_key_env = "EXPERT_ALPACA_API_KEY"
+alpaca_secret_env = "EXPERT_ALPACA_SECRET_KEY"
+trade_times = "09:45,12:30,15:30"
+max_position_pct = 0.20
+max_order_pct = 0.10
+min_cash_pct = 0.05
+max_trades_per_run = 5
+max_trades_per_day = 15
+stop_loss_pct = 0.08
+max_hold_days = 1
+earnings_blackout_days = 0
+
+[profiles.oneday.options]
+sell_at_open = true
+buy_threshold = 4
+sell_threshold = -4
+min_confidence = 0.5
+buy_pct = 0.10

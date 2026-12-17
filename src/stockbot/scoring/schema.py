@@ -8,7 +8,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-PROMPT_VERSION = "v2"  # v2: article text capped at MAX_CONTENT_CHARS (default 4,000)
+PROMPT_VERSION = "v3"  # v3: event types split (acquisition target vs acquirer, stock offerings, contracts)
+# Earlier versions, kept for reading old scores: v2 capped article text at MAX_CONTENT_CHARS.
+# A new version only scores articles that no earlier version scored; history isn't rescored.
 
 Sentiment = Literal[-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5]
 Relevance = Literal["primary", "secondary", "passing"]
@@ -17,14 +19,35 @@ EventType = Literal[
     "earnings",
     "guidance",
     "analyst_rating",
-    "merger_acquisition",
+    "acquisition_target",
+    "acquirer",
+    "merger_other",
+    "stock_offering",
+    "capital_markets",
+    "contract_partnership",
     "product",
     "legal_regulatory",
     "management",
-    "capital_markets",
     "macro",
     "other",
 ]
+EVENT_TYPE_HELP = (
+    "The kind of news, for THIS symbol. acquisition_target: this company is being bought or got a "
+    "takeover offer. acquirer: this company is buying another. merger_other: mergers of equals, "
+    "spin-offs, divestitures, deal updates. stock_offering: this company is selling new shares or "
+    "convertible notes (dilution). capital_markets: buybacks, dividends, debt. contract_partnership: "
+    "customer contracts, partnerships, licensing. product: launches, trial results, approvals of a "
+    "product. legal_regulatory: lawsuits, investigations, regulation. macro: market or sector news."
+)
+
+# Old (v2) scores used merger_acquisition for both sides of a deal; a strongly positive one is
+# almost always the company being bought.
+LEGACY_TARGET_TYPE, LEGACY_TARGET_MIN_SENTIMENT = "merger_acquisition", 4
+
+
+def is_acquisition_target(event_type: str, sentiment: int) -> bool:
+    return event_type == "acquisition_target" or (
+        event_type == LEGACY_TARGET_TYPE and sentiment >= LEGACY_TARGET_MIN_SENTIMENT)
 
 
 class SymbolAssessment(BaseModel):
@@ -37,7 +60,7 @@ class SymbolAssessment(BaseModel):
         description="primary: the article is mainly about this company. secondary: meaningfully "
         "discussed. passing: only mentioned."
     )
-    event_type: EventType
+    event_type: EventType = Field(description=EVENT_TYPE_HELP)
     novelty: Novelty = Field(
         description="new: first report of material information. update: development on a known "
         "story. rehash: recap, opinion, or already-known information."

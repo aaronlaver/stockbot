@@ -25,7 +25,7 @@ that holding's latest news. One rotation per pass.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import select
 
@@ -93,14 +93,35 @@ class RulesStrategy:
             if cur is None or abs(s.sentiment) > abs(cur[0].sentiment):
                 best[s.symbol] = (s, a)
 
+        deals = self._deal_news(pi, min_conf, held | set(best))
         sells, buys, by_article = [], [], {}
+        # A holding that becomes a takeover target: take the jump now. What's left is a small
+        # spread until the deal closes, with a big drop if it falls through.
+        if bool(o.get("sell_acquisition_targets", True)):
+            for sym in sorted(held - pi.exiting):
+                if sym in deals["target"]:
+                    aid = deals["target"][sym]
+                    sells.append(Idea(TradeIdea(
+                        symbol=sym, action="sell", amount_usd=0, sell_fraction=1.0,
+                        reason="Rule: being acquired. The price has already jumped toward the offer; "
+                               "holding on risks a drop if the deal falls through.",
+                        article_ids=[aid], confidence=1.0,
+                    )))
+        selling = {i.trade.symbol for i in sells}
+        blocked: list[str] = []
         # Sells first (they free up cash), then the strongest news, then the newest. The per-run
         # trade cap keeps whatever ranks highest, so the order decides what gets bought.
         ranked = sorted(best.items(), key=lambda kv: (kv[1][0].sentiment > 0, -abs(kv[1][0].sentiment),
                                                       -ensure_utc(kv[1][1].created_at).timestamp()))
         for sym, (s, a) in ranked:
             by_article.setdefault(a.id, set()).add(sym)
+            if sym in selling:
+                continue
             if s.sentiment >= buy_at and sym not in skip:
+                why = self._deal_block(o, sym, deals)
+                if why:
+                    blocked.append(f"{sym} ({why})")
+                    continue
                 buys.append((s, Idea(TradeIdea(
                     symbol=sym, action="buy", amount_usd=round(pi.account.equity * buy_pct, 2), sell_fraction=0,
                     reason=f"Rule: news scored {s.sentiment:+d} ({s.event_type.replace('_', ' ')}).",
@@ -113,6 +134,9 @@ class RulesStrategy:
                     article_ids=[a.id], confidence=s.confidence,
                 )))
 
+        for i in sells:
+            for aid in i.trade.article_ids:
+                by_article.setdefault(aid, set()).add(i.trade.symbol)
         ideas = list(sells)
         rotation_notes: list[str] = []
         if buys and bool(o.get("rotation", True)):
@@ -123,10 +147,51 @@ class RulesStrategy:
         n_rot = sum(1 for i in ideas if i.rotation)
         lead = (f"{len(rows)} scored articles since {ensure_utc(since).astimezone(NY):%b %-d %-I:%M %p}; "
                 f"{len(sells) + len(buys)} met the rules"
-                + (f", plus {n_rot} rotation sale to fund a buy" if n_rot else "") + ".")
+                + (f", plus {n_rot} rotation sale to fund a buy" if n_rot else "") + "."
+                + (f" Not buying {', '.join(blocked)}." if blocked else ""))
         detail = {"rotation": rotation_notes} if rotation_notes else {}
+        if blocked:
+            detail["deal_blocks"] = blocked
         return Proposal(ideas=ideas, lead=lead, valid_article_ids=set(by_article), symbols_by_article=by_article,
                         detail=detail)
+
+    # ------------------------------------------------------------ deal news
+
+    def _deal_news(self, pi: PassInput, min_conf: float, symbols: set[str]) -> dict[str, dict[str, int]]:
+        """Recent takeover-target and stock-offering stories for these symbols: {kind: {symbol: article_id}}."""
+        from stockbot.scoring.schema import is_acquisition_target
+
+        o = pi.profile.options
+        out: dict[str, dict[str, int]] = {"target": {}, "offering": {}}
+        if not symbols:
+            return out
+        target_days = int(o.get("acquisition_lookback_days", 30))
+        offering_days = int(o.get("offering_no_buy_days", 3))
+        oldest = pi.now - timedelta(days=max(target_days, offering_days * 7 // 5 + 3))
+        offering_since = None
+        if offering_days:  # start of the day N trading days ago
+            day = trading_days_back(pi.now.astimezone(NY).date(), offering_days)
+            offering_since = datetime.combine(day, time(0), tzinfo=NY)
+        for sc, created in pi.session.execute(
+            select(Score, Article.created_at).join(Article, Article.id == Score.article_id)
+            .where(Score.symbol.in_(sorted(symbols)), Article.created_at >= oldest,
+                   Score.relevance != "passing", Score.confidence >= min_conf)
+            .order_by(Article.created_at)
+        ):
+            when = ensure_utc(created)
+            if is_acquisition_target(sc.event_type, sc.sentiment) and when >= pi.now - timedelta(days=target_days):
+                out["target"][sc.symbol] = sc.article_id
+            elif sc.event_type == "stock_offering" and offering_since is not None and when >= offering_since:
+                out["offering"][sc.symbol] = sc.article_id
+        return out
+
+    @staticmethod
+    def _deal_block(o: dict, sym: str, deals: dict[str, dict[str, int]]) -> str | None:
+        if bool(o.get("skip_acquisition_targets", True)) and sym in deals["target"]:
+            return "being acquired, the jump has already happened"
+        if sym in deals["offering"]:
+            return "just announced a stock offering"
+        return None
 
     # ------------------------------------------------------------ news window
 

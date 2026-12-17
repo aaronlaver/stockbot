@@ -49,8 +49,10 @@ class FakeScorer:
     provider = "fake"
     last_usage = None
 
-    def __init__(self, sentiment: int = 2, fail: bool = False, extra_symbol: str | None = None):
+    def __init__(self, sentiment: int = 2, fail: bool = False, extra_symbol: str | None = None,
+                 event_type: str = "earnings"):
         self.sentiment = sentiment
+        self.event_type = event_type
         self.fail = fail
         self.extra_symbol = extra_symbol
         self.calls: list[ArticleInput] = []
@@ -65,7 +67,7 @@ class FakeScorer:
                 symbol=s.lower(),  # runner should normalize case
                 sentiment=self.sentiment,
                 relevance="primary",
-                event_type="earnings",
+                event_type=self.event_type,
                 novelty="new",
                 confidence=1.7,  # out of range on purpose; should clamp to 1.0
                 rationale="test",

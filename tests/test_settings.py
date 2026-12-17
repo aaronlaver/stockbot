@@ -36,7 +36,8 @@ def test_save_layers_over_file_and_logs(session):
     rules = make_profile("rules", "rules", stop_loss_pct=0.0, options={"buy_threshold": 4})
     base = {"enabled": "on", "trade_times": rules.trade_times, "max_trades_per_run": "3", "max_trades_per_day": "6",
             "max_order_pct": "10", "max_position_pct": "20", "min_cash_pct": "5", "max_hold_days": "0",
-            "earnings_blackout_days": "0", "sell_threshold": "-4", "buy_pct": "10", "rotation": "on"}
+            "earnings_blackout_days": "0", "sell_threshold": "-4", "buy_pct": "10", "rotation": "on",
+            "skip_acquisition_targets": "on", "sell_acquisition_targets": "on"}
     changes = ov.save(session, rules, {**base, "stop_loss_pct": "8", "buy_threshold": "5", "max_trades_per_run": "5"})
     assert {k for k, _, _ in changes} == {"stop_loss_pct", "buy_threshold", "max_trades_per_run"}
     eff = ov.apply([rules], session)[0]
@@ -93,7 +94,8 @@ def test_agent_and_dashboard_see_overrides(db_url, tmp_path):
     rules_form = {"profile": "rules", "enabled": "on", "trade_times": "09:45,12:30,15:30", "max_trades_per_run": "5",
                   "max_trades_per_day": "15", "max_order_pct": "10", "max_position_pct": "20", "min_cash_pct": "5",
                   "stop_loss_pct": "8", "max_hold_days": "0", "earnings_blackout_days": "0",
-                  "buy_threshold": "4", "sell_threshold": "-4", "buy_pct": "10", "rotation": "on", "premarket_review": "on"}
+                  "buy_threshold": "4", "sell_threshold": "-4", "buy_pct": "10", "rotation": "on", "premarket_review": "on",
+                  "skip_acquisition_targets": "on", "sell_acquisition_targets": "on"}
     r = c.post("/settings/save", data=rules_form, follow_redirects=True)
     assert "Rules: saved" in r.text and "stop-loss 0% → 8%" in r.text and "File default: 0%" in r.text
 

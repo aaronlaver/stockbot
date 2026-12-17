@@ -11,9 +11,9 @@ import logging
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, exists, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from stockbot.db.models import Article, Score, ScoreJob
 from stockbot.scoring.prompt import Scorer, reconcile
@@ -40,6 +40,11 @@ def pending_articles(
 ) -> list[Article]:
     """Articles with no job for this prompt version, or a retryable one. Oldest first."""
     stale = utcnow() - STALE_CLAIM
+    # A new prompt version scores new articles only: anything an earlier version already scored keeps
+    # that score, so changing the prompt doesn't rescore (and pay for) the whole history.
+    other = aliased(ScoreJob)
+    scored_before = exists().where(other.article_id == Article.id, other.prompt_version != prompt_version,
+                                   other.status == "done")
     stmt = (
         select(Article)
         .outerjoin(
@@ -52,7 +57,8 @@ def pending_articles(
                 ScoreJob.status == "pending",
                 and_(ScoreJob.status == "failed", ScoreJob.attempts < max_attempts),
                 and_(ScoreJob.status == "running", ScoreJob.updated_at < stale),
-            )
+            ),
+            ~scored_before,
         )
         .order_by(Article.created_at)
         .limit(limit)
