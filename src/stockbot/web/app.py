@@ -20,6 +20,8 @@ from stockbot.timeutil import NY, ensure_utc, utcnow
 from stockbot.web.data import build_compare, build_dashboard, equity_svg_path, errors_last_24h, load_logs, multi_line_svg
 
 TEMPLATES = Path(__file__).parent / "templates"
+STATIC = Path(__file__).parent / "static"
+PUBLIC_PATHS = ("/healthz", "/static/", "/favicon.ico")  # no password: health check and icons
 LINE_COLORS = ["#2f5bd3", "#d9822b", "#0f8a5f", "#8e44ad"]
 SPY_COLOR = "#8b94a5"
 
@@ -94,6 +96,16 @@ def create_app(
         market = market_data(settings)
 
     app = FastAPI(title="stockbot", docs_url=None, redoc_url=None)
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        from fastapi.responses import FileResponse
+
+        return FileResponse(STATIC / "favicon-32.png", media_type="image/png")
+
     templates = Jinja2Templates(directory=str(TEMPLATES))
     import json as _json
 
@@ -104,7 +116,7 @@ def create_app(
 
         @app.middleware("http")
         async def basic_auth(request: Request, call_next):
-            if request.url.path != "/healthz":
+            if not request.url.path.startswith(PUBLIC_PATHS):
                 header = request.headers.get("authorization", "")
                 ok = False
                 if header.startswith("Basic "):
@@ -268,9 +280,11 @@ def create_app(
             for d, e in zip(defaults, effective):
                 fields = [{"f": f, "value": f.get(e), "default": f.get(d), "changed": not ov._same(f.get(e), f.get(d))}
                           for f in ov.FIELDS if f.applies(d)]
-                cards.append({"profile": e, "fields": fields, "n_changed": sum(x["changed"] for x in fields)})
+                cards.append({"profile": e, "groups": ov.grouped(fields), "n_changed": sum(x["changed"] for x in fields)})
+            ids = [c["profile"].id for c in cards]
+            focus = p if p in ids else next((c["profile"].id for c in cards if c["profile"].enabled), ids[0] if ids else "")
             ctx = base_ctx(session, "settings", "Settings", None)
-            ctx.update(cards=cards, changes=ov.recent_changes(session), fields=ov.BY_KEY, msg=msg, err=err, focus=p,
+            ctx.update(cards=cards, changes=ov.recent_changes(session), fields=ov.BY_KEY, msg=msg, err=err, focus=focus,
                        names={d.id: d.name for d in defaults})
             return templates.TemplateResponse(request, "settings.html", ctx)
 
@@ -290,14 +304,14 @@ def create_app(
             try:
                 changes = ov.save(session, prof, f)
             except ValueError as e:
-                return RedirectResponse(f"/settings?p={pid}&err={quote(f'{prof.name}: {e}')}#{pid}", status_code=303)
+                return RedirectResponse(f"/settings?p={pid}&err={quote(f'{prof.name}: {e}')}", status_code=303)
         if not changes:
             msg = f"{prof.name}: nothing changed."
         else:
             msg = f"{prof.name}: saved " + ", ".join(
                 f"{ov.BY_KEY[k].label.lower()} {ov.BY_KEY[k].display(o)} → {ov.BY_KEY[k].display(n)}" for k, o, n in changes
             ) + ". Takes effect at the next pass."
-        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}#{pid}", status_code=303)
+        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}", status_code=303)
 
     @app.post("/settings/reset")
     async def settings_reset(request: Request):
@@ -314,7 +328,7 @@ def create_app(
                 return RedirectResponse(f"/settings?err={quote('Unknown profile')}", status_code=303)
             n = ov.reset(session, prof)
         msg = f"{prof.name}: {n} setting{'s' if n != 1 else ''} reset to profiles.toml." if n else f"{prof.name} already matches profiles.toml."
-        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}#{pid}", status_code=303)
+        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}", status_code=303)
 
     @app.get("/healthz")
     def healthz():

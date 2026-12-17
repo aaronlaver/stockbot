@@ -361,6 +361,16 @@ def _run_guard_job(session, s: Settings, p, market, now=None):
     return lambda: run_guard(session, s, p, broker, market, now)
 
 
+def _run_open_exit_job(session, s: Settings, p, now=None):
+    from stockbot.agent import RunResult, run_open_exit
+    from stockbot.agent.service import profile_broker
+
+    broker = profile_broker(p)
+    if broker is None:
+        return lambda: RunResult("skipped", f"No Alpaca keys for profile {p.id} ({p.alpaca_key_env}).")
+    return lambda: run_open_exit(session, s, p, broker, now)
+
+
 def _run_briefing_job(session, s: Settings, profiles, market):
     from stockbot.agent import run_briefing
     from stockbot.agent.service import briefing_llm, profile_broker
@@ -382,15 +392,15 @@ def list_profiles() -> None:
 
 @app.command("agent")
 def agent_once(
-    kind: Annotated[str, typer.Argument(help="trade, premarket (morning review), guard (stop check), or briefing")] = "trade",
+    kind: Annotated[str, typer.Argument(help="trade, premarket (morning review), guard (stop check), open_exit (sell at the open), or briefing")] = "trade",
     profile: Annotated[Optional[str], typer.Option(help="Profile id for a trade pass or review (default: first enabled)")] = None,
 ) -> None:
     """Run one pass right now, outside the schedule. Trades only if the market is open."""
     from stockbot.agent import ALL, execute, get_profile
     from stockbot.agent.service import all_profiles, market_data
 
-    if kind not in ("trade", "premarket", "guard", "briefing"):
-        raise typer.BadParameter("kind must be trade, premarket, guard, or briefing")
+    if kind not in ("trade", "premarket", "guard", "open_exit", "briefing"):
+        raise typer.BadParameter("kind must be trade, premarket, guard, open_exit, or briefing")
     s = get_settings()
     _setup(s, "agent")
     profiles = all_profiles(s)
@@ -401,6 +411,9 @@ def agent_once(
             p = get_profile(profiles, profile)
             run = execute(session, p.id, "trade", slot, p.model if p.strategy == "claude" else None,
                           _run_trade_job(session, s, p, market))
+        elif kind == "open_exit":
+            p = get_profile(profiles, profile)
+            run = execute(session, p.id, "open_exit", slot, None, _run_open_exit_job(session, s, p))
         elif kind == "guard":
             p = get_profile(profiles, profile)
             run = execute(session, p.id, "guard", slot, None, _run_guard_job(session, s, p, market))
@@ -470,6 +483,8 @@ def agent_loop(
                             execute(session, pid, kind, slot, None, _run_premarket_job(session, s, by_id[pid], market))
                         elif kind == "guard":
                             execute(session, pid, kind, slot, None, _run_guard_job(session, s, by_id[pid], market))
+                        elif kind == "open_exit":
+                            execute(session, pid, kind, slot, None, _run_open_exit_job(session, s, by_id[pid]))
                         elif active:
                             execute(session, pid, kind, slot, s.agent_model,
                                     _run_briefing_job(session, s, active, market))

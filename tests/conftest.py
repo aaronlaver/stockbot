@@ -129,6 +129,7 @@ class FakeBroker:
     def __init__(self, holdings=None, orders=None, fail=False, market_open=True):
         self.market_open = market_open
         self.placed = []
+        self.at_open = []
         self._holdings = holdings if holdings is not None else [
             Holding("NVDA", 2, 120.0, 138.0, 276.0, 240.0, 36.0, 0.15, 0.021),
             Holding("AAPL", 1, 230.0, 225.4, 225.4, 230.0, -4.6, -0.02, -0.004),
@@ -165,8 +166,10 @@ class FakeBroker:
     def is_trading_day(self, day):
         return day.weekday() < 5
 
-    def place_order(self, symbol, side, client_order_id, notional=None, qty=None):
+    def place_order(self, symbol, side, client_order_id, notional=None, qty=None, at_open=False):
         self.placed.append((symbol, side, notional, qty, client_order_id))
+        if at_open:
+            self.at_open.append(symbol)
         return make_order(symbol, side, client_order_id, filled=False)
 
     fill_status = "filled"  # what order_status reports for every order

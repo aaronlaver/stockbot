@@ -157,3 +157,20 @@ def test_chart_ends_at_live_value():
             EquityPoint(datetime(2026, 12, 16, 5, tzinfo=timezone.utc), 199.59)]  # stale "today" point
     out = with_live_point(hist, 202.73, now)
     assert [p.equity for p in out] == [200.0, 199.59, 202.73] and out[-1].ts == now
+
+
+def test_icons_are_served_without_the_password(db_url):
+    from fastapi.testclient import TestClient
+
+    from stockbot.config import Settings
+    from stockbot.web.app import create_app
+
+    from conftest import FakeBroker, make_profile
+
+    c = TestClient(create_app(Settings(database_url=db_url, web_password="pw"), brokers={"claude": FakeBroker()},
+                              profiles=[make_profile("claude", "claude")], market=None))
+    assert c.get("/").status_code == 401
+    for path in ("/static/icon.svg", "/static/apple-touch-icon.png", "/static/manifest.webmanifest", "/favicon.ico"):
+        assert c.get(path).status_code == 200, path
+    page = c.get("/", auth=("", "pw")).text
+    assert 'rel="icon" href="/static/icon.svg"' in page and 'class="brand"' in page

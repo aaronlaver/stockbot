@@ -10,6 +10,7 @@ from stockbot.agent.runner import (
     next_slot,
     run_briefing,
     run_guard,
+    run_open_exit,
     run_premarket,
     run_trade,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "next_slot",
     "run_briefing",
     "run_guard",
+    "run_open_exit",
     "run_premarket",
     "run_trade",
 ]

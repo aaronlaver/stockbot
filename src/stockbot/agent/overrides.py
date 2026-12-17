@@ -90,7 +90,7 @@ class Field:
         return f"{v:g}%" if self.kind == "pct" else f"{v:g}"
 
 
-OPTION_DEFAULTS = {"skip_acquisition_targets": True, "sell_acquisition_targets": True, "offering_no_buy_days": 3, 
+OPTION_DEFAULTS = {"sell_at_open": False, "skip_acquisition_targets": True, "sell_acquisition_targets": True, "offering_no_buy_days": 3, 
     "buy_threshold": 4, "sell_threshold": -4, "buy_pct": 0.10,
     "rotation": True, "rotation_day_pct": 0.20, "rotation_trend_days": 3, "rotation_stale_days": 5,
     "rotation_quiet_days": 2,
@@ -122,6 +122,9 @@ FIELDS: list[Field] = [
     Field("buy_pct", "Size of each buy", "pct", "Share of account value per buy.", 0.5, 100, ("rules",), True),
     Field("rotation", "Rotate to fund buys", "bool", "When a qualifying buy has no cash, sell the weakest holding to fund it.",
           strategies=("rules",), option=True),
+    Field("sell_at_open", "Sell everything at the next open", "bool",
+          "One-day hold: every holding is sold at the 9:30 open, then the day's passes buy fresh.",
+          strategies=("rules",), option=True),
     Field("skip_acquisition_targets", "Don't buy takeover targets", "bool",
           "Skip a stock with a takeover offer in the last 30 days. Buying the acquirer is still allowed.",
           strategies=("rules",), option=True),
@@ -136,6 +139,34 @@ FIELDS: list[Field] = [
     Field("rotation_quiet_days", "Protected by good news for", "int", "Trading days a +3 or better story shields a holding.", 0, 20, ("rules",), True),
 ]
 BY_KEY = {f.key: f for f in FIELDS}
+
+# How the Settings page groups fields. Anything not listed lands in the last group.
+GROUPS: list[tuple[str, tuple[str, ...]]] = [
+    ("Schedule", ("enabled", "trade_times", "monthly_budget_usd")),
+    ("Buying rules", ("buy_threshold", "sell_threshold", "buy_pct", "skip_acquisition_targets",
+                      "sell_acquisition_targets", "offering_no_buy_days", "earnings_blackout_days")),
+    ("Trade limits", ("max_trades_per_run", "max_trades_per_day", "max_order_pct", "max_position_pct", "min_cash_pct")),
+    ("Selling and stops", ("sell_at_open", "stop_loss_pct", "trail_trigger_pct", "trail_pct", "max_hold_days",
+                           "guard_minutes")),
+    ("Rotation", ("rotation", "rotation_day_pct", "rotation_trend_days", "rotation_stale_days", "rotation_quiet_days")),
+    ("Market drops", ("market_drop_pause_pct", "daily_loss_pause_pct")),
+    ("Morning review", ("premarket_review", "premarket_time", "premarket_gap_pct", "premarket_earnings_exit")),
+]
+
+
+def grouped(items: list[dict]) -> list[tuple[str, list[dict]]]:
+    """Settings-page fields ({"f": Field, ...}) in their groups, empty groups dropped."""
+    by_key = {x["f"].key: x for x in items}
+    out, used = [], set()
+    for title, keys in GROUPS:
+        xs = [by_key[k] for k in keys if k in by_key]
+        used.update(x["f"].key for x in xs)
+        if xs:
+            out.append((title, xs))
+    rest = [x for x in items if x["f"].key not in used]
+    if rest:
+        out.append(("Other", rest))
+    return out
 
 
 def overrides_for(session: Session) -> dict[str, dict[str, object]]:

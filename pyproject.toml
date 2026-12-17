@@ -33,7 +33,7 @@ stockbot = "stockbot.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stockbot = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py", "web/templates/*.html"]
+stockbot = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py", "web/templates/*.html", "web/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

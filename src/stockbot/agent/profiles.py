@@ -119,7 +119,22 @@ def load_profiles(s: Settings, path: str | None = None) -> list[Profile]:
         out.append(prof)
     if not out:
         raise ValueError(f"{p} defines no profiles")
-    return out
+    return one_per_account(out)
+
+
+def one_per_account(profiles: list[Profile]) -> list[Profile]:
+    """Two enabled profiles on one Alpaca account would trade each other's positions: the first one
+    listed stays on, later ones are turned off with a warning."""
+    seen: dict[str, str] = {}
+    for prof in profiles:
+        if prof.enabled and prof.alpaca_key_env:
+            if prof.alpaca_key_env in seen:
+                log.warning("profile %s uses the same Alpaca keys (%s) as %s; turning %s off",
+                            prof.id, prof.alpaca_key_env, seen[prof.alpaca_key_env], prof.id)
+                prof.enabled = False
+            else:
+                seen[prof.alpaca_key_env] = prof.id
+    return profiles
 
 
 def get_profile(profiles: list[Profile], pid: str | None) -> Profile:

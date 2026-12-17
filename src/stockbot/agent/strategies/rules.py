@@ -109,6 +109,9 @@ class RulesStrategy:
                     )))
         selling = {i.trade.symbol for i in sells}
         blocked: list[str] = []
+        # One-day hold: something sold at today's open is only bought back on news that came out
+        # after it was bought, not on the story that bought it the first time.
+        resold = self._sold_at_open(pi) if bool(o.get("sell_at_open")) else {}
         # Sells first (they free up cash), then the strongest news, then the newest. The per-run
         # trade cap keeps whatever ranks highest, so the order decides what gets bought.
         ranked = sorted(best.items(), key=lambda kv: (kv[1][0].sentiment > 0, -abs(kv[1][0].sentiment),
@@ -119,6 +122,8 @@ class RulesStrategy:
                 continue
             if s.sentiment >= buy_at and sym not in skip:
                 why = self._deal_block(o, sym, deals)
+                if not why and sym in resold and ensure_utc(a.created_at) <= resold[sym]:
+                    why = "sold at the open, no news since it was bought"
                 if why:
                     blocked.append(f"{sym} ({why})")
                     continue
@@ -183,6 +188,24 @@ class RulesStrategy:
                 out["target"][sc.symbol] = sc.article_id
             elif sc.event_type == "stock_offering" and offering_since is not None and when >= offering_since:
                 out["offering"][sc.symbol] = sc.article_id
+        return out
+
+    @staticmethod
+    def _sold_at_open(pi: PassInput) -> dict[str, datetime]:
+        """Symbols sold at today's open, mapped to when they were last bought."""
+        from stockbot.agent.runner import OPEN_PREFIX, ny_day_start
+
+        start = ensure_utc(ny_day_start(pi.now))
+        sold = set(pi.session.scalars(select(Decision.symbol).where(
+            Decision.profile == pi.profile.id, Decision.side == "sell", Decision.created_at >= start,
+            Decision.client_order_id.like(f"{OPEN_PREFIX}%"))))
+        out = {}
+        for sym in sold:
+            last = pi.session.scalar(select(Decision.created_at).where(
+                Decision.profile == pi.profile.id, Decision.symbol == sym, Decision.side == "buy",
+                Decision.status == "submitted", Decision.created_at < start).order_by(Decision.created_at.desc()).limit(1))
+            if last is not None:
+                out[sym] = ensure_utc(last)
         return out
 
     @staticmethod

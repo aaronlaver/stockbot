@@ -42,8 +42,8 @@ class TightBroker(FakeBroker):
         super().__init__(holdings=holdings, **kw)
         self.cash = cash
 
-    def place_order(self, symbol, side, client_order_id, notional=None, qty=None):
-        out = super().place_order(symbol, side, client_order_id, notional, qty)
+    def place_order(self, symbol, side, client_order_id, notional=None, qty=None, at_open=False):
+        out = super().place_order(symbol, side, client_order_id, notional, qty, at_open)
         if side == "sell" and self.fill_status == "filled":
             h = next(x for x in self._holdings if x.symbol == symbol)
             self.cash += qty * h.current_price
@@ -56,8 +56,8 @@ class TightBroker(FakeBroker):
 
 def rules(**kw):
     opts = {"buy_threshold": 4, "sell_threshold": -4, "buy_pct": 0.10, "rotation": True, **kw.pop("options", {})}
-    return make_profile("rules", "rules", max_trades_per_run=5, max_trades_per_day=10, min_cash_pct=0.05,
-                        options=opts, **kw)
+    base = {"max_trades_per_run": 5, "max_trades_per_day": 10, "min_cash_pct": 0.05, **kw}
+    return make_profile("rules", "rules", options=opts, **base)
 
 
 def pass_(session, p, broker, market, now=NOW, slot="2026-12-16 10:00"):

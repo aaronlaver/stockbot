@@ -5,32 +5,50 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
 <title>stockbot · {{ title }}</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="theme-color" content="#2f5bd3">
+<meta name="apple-mobile-web-app-title" content="stockbot">
 <style>
   :root {
     --bg: #f5f6f8; --card: #fff; --ink: #1c2330; --muted: #6b7484; --line: #e4e7ec;
     --up: #0f8a5f; --up-bg: #e6f5ee; --down: #c2362f; --down-bg: #fbeceb; --accent: #2f5bd3;
     --warn-bg: #fff6e0; --warn-ink: #7a5300;
+    --paper-bg: #e8eefc; --glow: rgba(47, 91, 211, .10); --bar: rgba(255, 255, 255, .78); --hover: rgba(28, 35, 48, .05);
+    --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 2px 6px rgba(16, 24, 40, .05);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #12151b; --card: #1a1f27; --ink: #e6e9ef; --muted: #8b94a5; --line: #2a313c;
       --up: #3ccf91; --up-bg: #15302a; --down: #ff6b62; --down-bg: #3a1d1d; --accent: #7aa2ff;
       --warn-bg: #3a2f12; --warn-ink: #f3cd6b;
+      --paper-bg: #1f2a47; --glow: rgba(122, 162, 255, .10); --bar: rgba(18, 21, 27, .78); --hover: rgba(230, 233, 239, .06);
+      --shadow: 0 1px 2px rgba(0, 0, 0, .3);
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { margin: 0; color: var(--ink); min-height: 100vh;
+         background: radial-gradient(1200px 380px at 50% -120px, var(--glow), transparent 70%), var(--bg);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         -webkit-font-smoothing: antialiased; }
   .wrap { max-width: 1200px; margin: 0 auto; padding: 20px 20px 40px; }
-  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
-  header h1 { font-size: 20px; margin: 0 8px 0 0; letter-spacing: -0.2px; }
-  nav { display: flex; gap: 4px; }
-  nav a { color: var(--muted); padding: 5px 12px; border-radius: 7px; font-weight: 500; }
-  nav a:hover { background: var(--line); text-decoration: none; }
-  nav a.active { background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+  .topbar { position: sticky; top: 0; z-index: 10; background: var(--bar); border-bottom: 1px solid var(--line);
+            backdrop-filter: saturate(160%) blur(10px); -webkit-backdrop-filter: saturate(160%) blur(10px); }
+  header { max-width: 1200px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .brand { display: inline-flex; align-items: center; gap: 9px; margin-right: 10px; color: var(--ink); }
+  .brand:hover { text-decoration: none; }
+  .brand img { width: 30px; height: 30px; border-radius: 8px; box-shadow: 0 2px 6px rgba(29, 53, 140, .28); }
+  .brand .word { font-size: 18px; font-weight: 700; letter-spacing: -0.4px; }
+  .brand .word b { color: var(--accent); font-weight: 700; }
+  nav { display: flex; gap: 2px; flex-wrap: wrap; }
+  nav a { color: var(--muted); padding: 6px 12px; border-radius: 8px; font-weight: 500; position: relative; }
+  nav a:hover { color: var(--ink); background: var(--hover); text-decoration: none; }
+  nav a.active { color: var(--ink); background: var(--card); box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(16, 24, 40, .06); }
   nav .count { background: var(--down); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; margin-left: 4px; }
   .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
-  .badge.paper { background: #e8eefc; color: #2f5bd3; }
+  .badge.paper { background: var(--paper-bg); color: var(--accent); }
   .badge.live { background: var(--down-bg); color: var(--down); font-weight: 600; }
   .badge.open { background: var(--up-bg); color: var(--up); }
   header .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
@@ -40,10 +58,11 @@
   .two { grid-template-columns: 3fr 2fr; margin-bottom: 14px; }
   .half { grid-template-columns: 1fr 1fr; margin-bottom: 14px; }
   @media (max-width: 900px) { .kpis { grid-template-columns: 1fr 1fr; } .two, .half { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0;
+          box-shadow: var(--shadow); }
   .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
   .kpi .label { color: var(--muted); font-size: 12px; }
-  .kpi .value { font-size: 24px; font-weight: 600; letter-spacing: -0.4px; margin-top: 2px; }
+  .kpi .value { font-size: 26px; font-weight: 650; letter-spacing: -0.6px; margin-top: 2px; font-variant-numeric: tabular-nums; }
   .kpi .sub { font-size: 13px; margin-top: 2px; }
   .up { color: var(--up); } .down { color: var(--down); } .flat, .muted { color: var(--muted); }
   table { width: 100%; border-collapse: collapse; }
@@ -70,19 +89,22 @@
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="topbar">
 <header>
-  <h1>stockbot</h1>
+  <a class="brand" href="/{{ '?p=' ~ current.id if current else '' }}" title="stockbot">
+    <img src="/static/icon.svg" alt=""><span class="word">stock<b>bot</b></span></a>
   <nav>
     <a href="/{{ '?p=' ~ current.id if current else '' }}" class="{{ 'active' if tab == 'dashboard' }}">Dashboard</a>
     <a href="/compare" class="{{ 'active' if tab == 'compare' }}">Compare</a>
     <a href="/exclude" class="{{ 'active' if tab == 'exclude' }}">Exclude</a>
-    <a href="/settings" class="{{ 'active' if tab == 'settings' }}">Settings</a>
+    <a href="/settings{{ '?p=' ~ current.id if current }}" class="{{ 'active' if tab == 'settings' }}">Settings</a>
     <a href="/logs" class="{{ 'active' if tab == 'logs' }}">Logs{% if errors_24h %}<span class="count" title="Errors in the last 24 hours">{{ errors_24h }}</span>{% endif %}</a>
   </nav>
   {% block header_extra %}{% endblock %}
   <span class="meta">Updated {{ now | local('%-I:%M:%S %p') }}{% if refresh %} · refreshes every {{ 'minute' if refresh == 60 else refresh ~ 's' }}{% endif %}</span>
 </header>
+</div>
+<div class="wrap">
 {% if tab == 'dashboard' %}
 <div class="profiles">
   {% for pr in profiles %}

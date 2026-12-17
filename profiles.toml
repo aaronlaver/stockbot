@@ -57,15 +57,6 @@ sell_threshold = -4
 min_confidence = 0.5
 buy_pct = 0.10
 
-[profiles.expert]
-name = "Expert"
-description = "Placeholder for an expert's decision rules (agent/strategies/custom.py)."
-strategy = "custom"
-enabled = false
-alpaca_key_env = "EXPERT_ALPACA_API_KEY"
-alpaca_secret_env = "EXPERT_ALPACA_SECRET_KEY"
-trade_times = "09:45,15:30"
-
 [profiles.oneday]
 name = "Rules, one-day hold"
 description = "Same picks as Rules, but sells everything at the next morning's open and starts fresh each day."
@@ -89,3 +80,13 @@ buy_threshold = 4
 sell_threshold = -4
 min_confidence = 0.5
 buy_pct = 0.10
+
+[profiles.expert]
+name = "Expert"
+description = "Placeholder for an expert's decision rules (agent/strategies/custom.py)."
+strategy = "custom"
+enabled = false
+alpaca_key_env = "EXPERT_ALPACA_API_KEY"
+alpaca_secret_env = "EXPERT_ALPACA_SECRET_KEY"
+trade_times = "09:45,15:30"
+

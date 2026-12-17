@@ -120,7 +120,8 @@ class Broker(Protocol):
     def asset(self, symbol: str) -> AssetInfo: ...
     def is_trading_day(self, day) -> bool: ...
     def place_order(
-        self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None
+        self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None,
+        at_open: bool = False,
     ) -> OrderRow: ...
     def order_status(self, client_order_id: str) -> str: ...
 
@@ -262,9 +263,11 @@ class AlpacaBroker:
         return any(c.date == day for c in days)
 
     def place_order(
-        self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None
+        self, symbol: str, side: str, client_order_id: str, notional: float | None = None, qty: float | None = None,
+        at_open: bool = False,
     ) -> OrderRow:
-        """Market order, good for the day. Buys by dollar amount, sells by share count."""
+        """Market order, good for the day. Buys by dollar amount, sells by share count.
+        at_open: a market-on-open order that fills in the 9:30 opening auction (submit before 9:28)."""
         from alpaca.trading.enums import OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest
 
@@ -273,7 +276,7 @@ class AlpacaBroker:
         req = MarketOrderRequest(
             symbol=symbol,
             side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
-            time_in_force=TimeInForce.DAY,
+            time_in_force=TimeInForce.OPG if at_open else TimeInForce.DAY,
             client_order_id=client_order_id,
             notional=round(notional, 2) if notional is not None else None,
             qty=qty,

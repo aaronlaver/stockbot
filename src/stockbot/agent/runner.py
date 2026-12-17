@@ -170,7 +170,7 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
         account=account, holdings={h.symbol: h for h in holdings}, market_open=True, paper=True,
         trades_today=sum(1 for d in today if not d.reason.startswith("Exit:")),
         bought_today={d.symbol for d in today if d.side == "buy"},
-        sold_today={d.symbol for d in today if d.side == "sell"},
+        sold_today={d.symbol for d in today if d.side == "sell" and not (d.client_order_id or "").startswith(OPEN_PREFIX)},
         valid_article_ids=proposal.valid_article_ids, symbols_by_article=proposal.symbols_by_article,
         universe=proposal.universe, earnings_days_away=proposal.earnings_days_away,
         excluded=excluded_symbols(session), buy_pause=pause,
@@ -275,6 +275,47 @@ def buy_pause(p: Profile, account, market: MarketData | None, bench: str = "SPY"
     if p.daily_loss_pause_pct and day_pct is not None and day_pct <= -p.daily_loss_pause_pct:
         return f"this account is down {abs(day_pct) * 100:.1f}% today (limit {p.daily_loss_pause_pct * 100:g}%)", spy_day
     return None, spy_day
+
+
+def run_open_exit(session: Session, s: Settings, p: Profile, broker: Broker, now: datetime | None = None) -> RunResult:
+    """One-day hold: sell every holding at the 9:30 open, so the overnight move is kept and the cash
+    is fresh for the day's first pass. Placed 9:20 to 9:28. Whole-share positions go into the opening
+    auction (market-on-open); Alpaca only takes fractional shares as day orders, so those are queued
+    market orders that fill as trading starts."""
+    now = now or utcnow()
+    if not getattr(broker, "paper", True) or not s.alpaca_paper:
+        return RunResult("skipped", "Not a paper account. Stockbot only trades paper accounts.")
+    if not broker.is_trading_day(now.astimezone(NY).date()):
+        return RunResult("skipped", "Not a trading day.")
+    holdings = [h for h in broker.holdings() if h.qty > 0]
+    if not holdings:
+        return RunResult("skipped", "Nothing held overnight.")
+    day = now.astimezone(NY).strftime("%Y%m%d")
+    placed, failed = [], []
+    for h in holdings:
+        gain = (h.current_price / h.avg_entry_price - 1) * 100 if h.avg_entry_price else 0.0
+        auction = float(h.qty).is_integer()
+        how = "in the opening auction" if auction else "at the open"
+        d = Decision(profile=p.id, symbol=h.symbol, side="sell", qty=h.qty, ref_price=h.current_price or None,
+                     reason=f"Exit: one-day hold, sold {how} ({gain:+.1f}% from cost before the open).",
+                     client_order_id=f"{OPEN_PREFIX}{p.id[:8]}-{day}-{h.symbol}"[:48], status="proposed")
+        session.add(d)
+        session.flush()
+        try:
+            broker.place_order(h.symbol, "sell", d.client_order_id, qty=h.qty, at_open=auction)
+            d.status = "submitted"
+            placed.append(h.symbol)
+        except Exception as e:
+            d.status = "error"
+            d.reason += f" (Order failed: {e}. The first pass sells it instead.)"
+            failed.append(h.symbol)
+            log.warning("[%s] opening-auction sell failed for %s: %s", p.id, h.symbol, e)
+    parts = []
+    if placed:
+        parts.append(f"Selling {len(placed)} holding{'s' if len(placed) != 1 else ''} at the open: {', '.join(placed)}.")
+    if failed:
+        parts.append(f"Couldn't queue {', '.join(failed)}; the first pass sells {'them' if len(failed) > 1 else 'it'}.")
+    return RunResult("ok", " ".join(parts), 0.0, {"open_sells": placed, "failed": failed})
 
 
 class GuardStrategy:
@@ -554,6 +595,12 @@ def due_slots(now: datetime, profiles: list[Profile], briefing_time: str, tradin
                 slot = f"{today} {t:%H:%M}"
                 if at <= local < at + TRADE_GRACE and (p.id, "premarket", slot) not in done:
                     due.append((p.id, "premarket", slot))
+    open_window = OPEN_EXIT_START <= local.time() < OPEN_EXIT_END
+    for p in profiles:
+        if open_window and bool(p.options.get("sell_at_open")):
+            slot = f"{today} {OPEN_EXIT_START:%H:%M}"
+            if (p.id, "open_exit", slot) not in done:
+                due.append((p.id, "open_exit", slot))
     for p in profiles:
         if p.guard_minutes > 0 and (p.stop_loss_pct or p.trail_trigger_pct):
             slot_t = guard_slot(local, p.guard_minutes)
@@ -571,6 +618,8 @@ def due_slots(now: datetime, profiles: list[Profile], briefing_time: str, tradin
 
 
 GUARD_START, GUARD_END = time(9, 45), time(15, 55)
+OPEN_EXIT_START, OPEN_EXIT_END = time(9, 20), time(9, 28)  # market-on-open orders must be in by 9:28
+OPEN_PREFIX = "open-"
 
 
 def guard_slot(local: datetime, minutes: int) -> time | None:

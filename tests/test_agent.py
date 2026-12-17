@@ -242,8 +242,9 @@ def test_profiles_toml(tmp_path, monkeypatch):
     monkeypatch.setenv("ALPACA_SECRET_KEY", "s")
     monkeypatch.delenv("RULES_ALPACA_API_KEY", raising=False)
     profs = {p.id: p for p in load_profiles(Settings(profiles_file=str(dst)))}
-    assert set(profs) == {"claude", "rules", "expert"}
+    assert set(profs) == {"claude", "rules", "oneday", "expert"}
     assert profs["claude"].active and not profs["rules"].active and not profs["expert"].enabled
+    assert profs["oneday"].options["sell_at_open"] is True and profs["oneday"].max_hold_days == 1
     assert profs["claude"].stop_loss_pct == 0.08 and profs["rules"].options["buy_threshold"] == 4
     # No file: one Claude profile on the main keys
     only = load_profiles(Settings(profiles_file=str(tmp_path / "missing.toml")))

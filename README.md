@@ -78,6 +78,7 @@ Profiles are defined in `profiles.toml` (schedule, limits, model, budget, option
 |---|---|---|
 | `claude` (on) | Claude analyst | Reads the raw news itself (no sentiment scores), plus price confirmation (today, 5-day and 20-day moves vs SPY, volume vs normal, distance from the 50-day average, volatility), market mood, upcoming earnings, its positions and why it bought them, and a report card of its own past calls vs SPY. Looks for news-driven drift that price and volume confirm. |
 | `rules` (off) | Inherited rules | Buys on news scored +4 or +5, sells holdings on -4 or -5. No AI decisions. Rotates out its weakest holding when a strong buy has no cash, uses a trailing stop on winners, and runs a morning review of overnight news. |
+| `oneday` (off) | Rules, one-day hold | Same picks as Rules, but every holding is sold at the next morning's open and the day starts with fresh cash. An experiment: does recycling daily beat holding for the multi-day drift? Something sold at the open is only bought back on news newer than its original buy. Uses the expert slot's paper account. |
 | `expert` (off) | Custom | Empty slot in `agent/strategies/custom.py` for an expert's decision rules. |
 
 ```bash
@@ -114,6 +115,12 @@ days, and either lagging SPY over 3 trading days or held 5+ days with no fresh g
 weakest news goes first, then the one lagging SPY most. The buy must score higher than that
 holding's latest news. At most one rotation per pass and 20% of account value per day. The buy
 waits for the sale to fill (up to 30 seconds) and is capped by the cash actually available.
+
+**Selling at the open (`sell_at_open`).** At 9:20 to 9:28 ET every holding is queued to sell at
+9:30. Whole-share positions go into the opening auction; Alpaca only accepts fractional shares as
+day orders, so those are market orders that fill as trading starts. These sales don't count
+toward the trade caps. `max_hold_days = 1` is the backup: anything the open sale missed is sold at
+the first pass. Two enabled profiles can't share one Alpaca account; the second is turned off.
 
 **Deal news (Rules).** Every score has a category (earnings, guidance, analyst rating,
 acquisition target, acquirer, other merger news, stock offering, capital markets, contract or

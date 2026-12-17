@@ -62,7 +62,9 @@ def all_profiles(s: Settings) -> list[Profile]:
         from stockbot.db import session_scope
 
         with session_scope(s.database_url) as session:
-            return apply(profiles, session)
+            from stockbot.agent.profiles import one_per_account
+
+            return one_per_account(apply(profiles, session))
     except Exception as e:  # e.g. the table doesn't exist yet during the first migration
         log.warning("couldn't apply dashboard settings, using profiles.toml as-is: %s", e)
         return profiles

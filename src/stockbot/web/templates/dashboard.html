@@ -19,7 +19,9 @@
   .spendbar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 6px 0 4px; }
   .spendbar div { height: 100%; background: var(--accent); }
   .st-rejected, .st-error { color: var(--down); } .st-submitted { color: var(--up); }
-  svg .line { fill: none; stroke: var(--accent); stroke-width: 2; }
+  svg .line { fill: none; stroke: var(--accent); stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; }
+  svg .area { fill: url(#eqfill); stroke: none; }
+  svg .eq-top { stop-color: var(--accent); stop-opacity: .22; } svg .eq-bot { stop-color: var(--accent); stop-opacity: 0; }
   .scroll { overflow-x: auto; }
 {% endblock %}
 {% block header_extra %}
@@ -129,6 +131,9 @@
     <h2>Account value, last month</h2>
     {% if equity_path %}
       <svg viewBox="0 0 640 140" width="100%" height="140" preserveAspectRatio="none" role="img" aria-label="Account value over the last month">
+        <defs><linearGradient id="eqfill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" class="eq-top"/><stop offset="1" class="eq-bot"/></linearGradient></defs>
+        <path class="area" d="{{ equity_path }} L634,140 L6,140 Z"/>
         <path class="line" d="{{ equity_path }}" vector-effect="non-scaling-stroke"/>
       </svg>
       <div class="muted" style="display:flex;justify-content:space-between;font-size:12px;margin-top:4px">
