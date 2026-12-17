@@ -168,7 +168,7 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
         Decision.profile == p.id, Decision.created_at >= start, Decision.status == "submitted")))
     state = RiskState(
         account=account, holdings={h.symbol: h for h in holdings}, market_open=True, paper=True,
-        trades_today=sum(1 for d in today if not d.reason.startswith("Exit:")),
+        trades_today=sum(1 for d in today if d.side == "buy"),
         bought_today={d.symbol for d in today if d.side == "buy"},
         sold_today={d.symbol for d in today if d.side == "sell" and not (d.client_order_id or "").startswith(OPEN_PREFIX)},
         valid_article_ids=proposal.valid_article_ids, symbols_by_article=proposal.symbols_by_article,

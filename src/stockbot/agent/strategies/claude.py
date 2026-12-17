@@ -247,7 +247,7 @@ class ClaudeStrategy:
                 "max_per_order_usd": round(eq * p.max_order_pct, 2),
                 "max_per_stock_usd": round(eq * p.max_position_pct, 2),
                 "cash_to_keep_usd": round(eq * p.min_cash_pct, 2),
-                "max_trades_this_run": p.max_trades_per_run,
+                "max_buys_this_run": p.max_trades_per_run,  # sells don't count
                 "automatic_stop_loss_pct": round(p.stop_loss_pct * 100) if p.stop_loss_pct else None,
                 "automatic_max_hold_days": p.max_hold_days or None,
                 "no_buys_within_trading_days_of_earnings": p.earnings_blackout_days or None,

@@ -99,8 +99,8 @@ OPTION_DEFAULTS = {"sell_at_open": False, "skip_acquisition_targets": True, "sel
 FIELDS: list[Field] = [
     Field("enabled", "Trading on", "bool", "Off stops new passes. Holdings stay as they are."),
     Field("trade_times", "Pass times (New York)", "times", "Comma-separated, trading days only."),
-    Field("max_trades_per_run", "Max trades per pass", "int", "Sells count; automatic exits don't.", 0, 50),
-    Field("max_trades_per_day", "Max trades per day", "int", "", 0, 200),
+    Field("max_trades_per_run", "Max buys per pass", "int", "Sells never count, so selling can't crowd out buying.", 0, 50),
+    Field("max_trades_per_day", "Max buys per day", "int", "", 0, 200),
     Field("max_order_pct", "Max per order", "pct", "Share of account value.", 0.5, 100),
     Field("max_position_pct", "Max per stock", "pct", "Share of account value, including what's held.", 0.5, 100),
     Field("min_cash_pct", "Cash to keep", "pct", "Always left uninvested.", 0, 95),

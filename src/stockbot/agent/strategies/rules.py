@@ -247,7 +247,7 @@ class RulesStrategy:
         start = ensure_utc(pi.now.astimezone(NY).replace(hour=0, minute=0, second=0, microsecond=0))
         today = list(pi.session.scalars(select(Decision).where(
             Decision.profile == p.id, Decision.created_at >= start, Decision.status == "submitted")))
-        trades_today = sum(1 for d in today if not d.reason.startswith("Exit:"))
+        buys_today = sum(1 for d in today if d.side == "buy")
         bought_today = {d.symbol for d in today if d.side == "buy"}
         rotated_today = sum((d.qty or 0) * (d.ref_price or 0) for d in today if d.reason.startswith("Rotate:"))
         turnover_left = eq * float(o.get("rotation_day_pct", 0.20)) - rotated_today
@@ -261,12 +261,12 @@ class RulesStrategy:
                 cash -= amount
                 out.append(idea)
                 continue
-            slots_used = len(sells) + len(out)
+            buys_used = len(out)  # only buys count toward the caps
             if rotated:
                 out.append(idea)  # the risk review will size it down or skip it
                 continue
-            if slots_used + 2 > p.max_trades_per_run or trades_today + slots_used + 2 > p.max_trades_per_day:
-                notes.append(f"{idea.trade.symbol}: no cash, and not enough trades left this pass to rotate.")
+            if buys_used + 1 > p.max_trades_per_run or buys_today + buys_used + 1 > p.max_trades_per_day:
+                notes.append(f"{idea.trade.symbol}: no cash, and no buys left this pass to rotate into.")
                 out.append(idea)
                 continue
             if candidates is None:

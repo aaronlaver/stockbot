@@ -99,7 +99,7 @@ docker compose run --rm agent stockbot earnings                   # refresh the 
 4. `agent/risk.py` applies the profile's hard limits:
    - Long only. Every trade must cite a real article about that stock.
    - Size caps per order (10%) and per stock (20%), and a 5% cash reserve.
-   - Trade caps per run and per day.
+   - Buy caps per pass and per day. Sells never count toward them, so selling never crowds out buying.
    - No same-day reversals.
    - Buys must be in the liquid candidate list (Claude profile).
    - No buys within 2 trading days of an earnings report.

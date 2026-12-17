@@ -13,7 +13,7 @@ from stockbot.broker import AccountSummary, AssetInfo, Holding
 class Idea:
     trade: TradeIdea
     forced: bool = False  # code-enforced exit (stop-loss, time stop): skips article and count limits
-    rotation: bool = False  # sold to fund a stronger buy: counts toward limits, cites the buy's article
+    rotation: bool = False  # sold to fund a stronger buy: cites the buy's article
 
 
 @dataclass
@@ -36,7 +36,7 @@ class RiskState:
     holdings: dict[str, Holding]
     market_open: bool
     paper: bool
-    trades_today: int
+    trades_today: int  # buys placed earlier today
     bought_today: set[str]
     sold_today: set[str]
     valid_article_ids: set[int]
@@ -86,12 +86,6 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
                 if sym in state.bought_today:
                     reject("bought earlier today; not selling it the same day")
                     continue
-                if approved >= p.max_trades_per_run:
-                    reject(f"limit of {p.max_trades_per_run} trades per run reached")
-                    continue
-                if state.trades_today + approved >= p.max_trades_per_day:
-                    reject(f"limit of {p.max_trades_per_day} trades per day reached")
-                    continue
                 if not item.rotation and not _cited(t, state):
                     reject("no supporting article about this stock among the news provided")
                     continue
@@ -103,9 +97,7 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
             if frac < 0.99 and qty * held.current_price < p.min_order_usd:
                 reject(f"sale would be under ${p.min_order_usd:.2f}")
                 continue
-            selling.add(sym)
-            if not item.forced:
-                approved += 1
+            selling.add(sym)  # sells never count toward the buy caps
             cash += qty * held.current_price  # proceeds; the runner waits for the fill before buying
             out.append(Verdict(item, True, "", qty=qty, article_ids=_cited(t, state)))
             continue
@@ -118,10 +110,10 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
             reject(f"{sym} is on your exclude list")
             continue
         if approved >= p.max_trades_per_run:
-            reject(f"limit of {p.max_trades_per_run} trades per run reached")
+            reject(f"limit of {p.max_trades_per_run} buys per pass reached")
             continue
         if state.trades_today + approved >= p.max_trades_per_day:
-            reject(f"limit of {p.max_trades_per_day} trades per day reached")
+            reject(f"limit of {p.max_trades_per_day} buys per day reached")
             continue
         if state.universe is not None and sym not in state.universe:
             reject(f"{sym} isn't in today's list of liquid candidates")

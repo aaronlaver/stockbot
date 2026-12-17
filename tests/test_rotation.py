@@ -211,3 +211,17 @@ def test_morning_review_is_scheduled():
     due = due_slots(ny(2026, 12, 16, 9, 5), [p], "16:20", True, set())
     assert ("rules", "premarket", "2026-12-16 09:00") in due
     assert not due_slots(ny(2026, 12, 16, 9, 5), [rules()], "16:20", True, set())
+
+
+def test_sells_dont_use_up_the_buy_cap(session):
+    p = rules(max_trades_per_run=2, max_trades_per_day=2)
+    for i, sym in enumerate(("BAD1", "BAD2", "BAD3")):
+        bought(session, "rules", sym, ny(2026, 12, 10, 10, 0))
+        news(session, sym, -5, NOW - timedelta(minutes=40), 10 + i)
+    for i, sym in enumerate(("GOOD1", "GOOD2", "GOOD3")):
+        news(session, sym, 5, NOW - timedelta(minutes=30 - i), 20 + i)
+    broker = TightBroker([hold("BAD1", 20), hold("BAD2", 20), hold("BAD3", 20)], cash=150.0)
+    run = pass_(session, p, broker, FakeMarket())
+    assert sorted(x[0] for x in broker.placed if x[1] == "sell") == ["BAD1", "BAD2", "BAD3"]
+    assert len([x for x in broker.placed if x[1] == "buy"]) == 2
+    assert "limit of 2 buys per pass reached" in run.summary
