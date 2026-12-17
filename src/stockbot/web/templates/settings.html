@@ -42,6 +42,30 @@
   details.hist > summary h2 { display: inline; }
   details.hist > summary::after { content: " ▸"; color: var(--muted); }
   details.hist[open] > summary::after { content: " ▾"; }
+  .tabgap { width: 1px; align-self: stretch; background: var(--line); margin: 8px 6px 10px; }
+  .livetab.running { color: #2f5bd3; } .livetab.paused { color: var(--muted); }
+  .livebig { font-size: 18px; font-weight: 650; margin-bottom: 10px; }
+  .livebig.running { color: #2f5bd3; } .livebig.paused { color: var(--muted); }
+  .livebig span { font-size: 13px; font-weight: 500; color: var(--muted); }
+  form.inline { display: inline; }
+  .pausebtn { background: #6b7484; } .resumebtn { background: #2f5bd3; font-weight: 600; padding: 8px 20px; }
+  .dangerbtn { background: var(--down); }
+  .lstats { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 14px; }
+  .lstats span { display: block; font-size: 12px; color: var(--muted); } .lstats b { font-size: 17px; }
+  .followrow { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .followrow select { font: inherit; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+  table.checks { width: auto; } table.checks td { padding: 5px 14px 5px 0; border: 0; } td.ok { color: var(--up); font-weight: 700; } td.bad { color: var(--down); font-weight: 700; }
+  .grp.danger h3 { color: var(--down); }
+  dialog.dlg { border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; max-width: 440px; background: var(--card); color: var(--ink);
+    box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+  dialog.dlg::backdrop { background: rgba(15, 20, 30, .45); }
+  dialog.dlg h3 { margin: 0 0 8px; font-size: 17px; } dialog.dlg p { margin: 0 0 14px; color: var(--muted); }
+  dialog.dlg label { font-size: 12px; color: var(--muted); }
+  dialog.dlg input { font: inherit; width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line); margin: 4px 0 14px;
+    background: var(--card); color: var(--ink); letter-spacing: 2px; }
+  .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
 {% endblock %}
 {% block content %}
 {% if msg %}<div class="ok">{{ msg }}</div>{% endif %}
@@ -52,13 +76,18 @@
 <div class="ptabs" role="tablist">
   {% for c in cards %}{% set pr = c.profile %}
   {% set st = 'on' if pr.enabled and pr.id in brokers else ('nokeys' if pr.enabled else '') %}
-  <a class="ptab {{ 'sel' if focus == pr.id }}" href="/settings?p={{ pr.id }}" data-p="{{ pr.id }}" role="tab"
+  <a class="ptab {{ 'sel' if focus == pr.id }}" href="/settings?p={{ pr.id }}" data-p="{{ pr.id }}" data-theme="paper" role="tab"
      aria-selected="{{ 'true' if focus == pr.id else 'false' }}">
     <span class="dot {{ st }}"></span>{{ pr.name }}
     {% if c.n_changed %}<span class="n" title="Settings changed from profiles.toml">{{ c.n_changed }}</span>{% endif %}
     <span class="unsaved">unsaved</span>
   </a>
   {% endfor %}
+  {% if live %}{% set running = live.state.status == 'running' %}
+  <span class="tabgap"></span>
+  <a class="ptab livetab {{ 'running' if running else 'paused' }} {{ 'sel' if focus == 'live' }}" href="/settings?p=live" data-p="live"
+     data-theme="{{ 'live' if running else 'paused' }}" role="tab">{{ '●' if running else '⏸' }} Live money</a>
+  {% endif %}
 </div>
 
 {% for c in cards %}
@@ -107,11 +136,128 @@
 </section>
 {% endfor %}
 
+{% if live %}{% set st = live.state %}{% set running = st.status == 'running' %}
+<section class="card ppanel {{ 'sel' if focus == 'live' }}" id="panel-live" role="tabpanel">
+  <div class="phead">
+    <span class="title">Live money</span>
+    <span class="state {{ 'on' if running }}">{{ 'Running' if running else 'Paused' }}</span>
+    <span class="muted" style="font-size:12px">since {{ st.changed_at | local }}</span>
+  </div>
+  <div class="muted" style="font-size:12px">Your real-money Alpaca account. It runs one paper profile's strategy and settings on its own money,
+    so change those settings on that profile's tab. Paused means nothing runs at all: no buys, no sells, no stops.</div>
+
+  {% if live.error %}<div class="banner" style="margin-top:12px">{{ live.error }}</div>{% endif %}
+
+  <div class="grp">
+    <h3>Status</h3>
+    {% if running %}
+      <div class="livebig running">● Running, following <b>{{ live_info.follows }}</b>{% if live.locked %} · <span>locked in .env, so no orders yet</span>{% endif %}</div>
+      <form method="post" action="/live/pause" class="inline"><button type="submit" class="pausebtn">⏸ Pause everything</button></form>
+    {% else %}
+      <div class="livebig paused">⏸ Paused{% if st.reason %} · {{ st.reason }}{% endif %}</div>
+      <button type="button" class="resumebtn" onclick="document.getElementById('dlg-resume').showModal()">▶ Resume</button>
+      <span class="muted" style="font-size:12px;margin-left:8px">While paused, stop-losses aren't running.</span>
+    {% endif %}
+    {% if live.account %}{% set a = live.account %}
+    <div class="lstats">
+      <div><span>Account value</span><b>{{ a.equity | money }}</b></div>
+      <div><span>Cash</span><b>{{ a.cash | money }}</b></div>
+      <div><span>Holdings</span><b>{{ live.holdings | length }}</b></div>
+      <div><span>Loss limit counts from</span><b>{{ st.baseline_equity | money if st.baseline_equity else 'next resume' }}</b></div>
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="grp">
+    <h3>Strategy it follows</h3>
+    <form method="post" action="/live/follow" id="followform">
+      <div class="followrow">
+        <select name="profile">
+          {% for fp in live.followable %}<option value="{{ fp.id }}" {{ 'selected' if fp.id == st.follows }}>{{ fp.name }}</option>{% endfor %}
+        </select>
+        <label class="toggle"><input type="checkbox" name="sell_all" id="sellall"> Sell everything when switching</label>
+        <input type="hidden" name="confirm_sell" id="confirm_sell">
+        <button type="submit">Switch</button>
+      </div>
+      <div class="hint">By default, current holdings are kept and the new strategy manages them.</div>
+    </form>
+  </div>
+
+  <div class="grp">
+    <h3>Safety checks</h3>
+    <table class="checks">
+      {% for name, ok, note in live.checks %}
+      <tr><td class="{{ 'ok' if ok else 'bad' }}">{{ '✓' if ok else '✕' }}</td><td><b>{{ name }}</b></td><td class="muted">{{ note }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="grp">
+    <h3>Hard limits (from .env, not editable here)</h3>
+    <div class="lstats">
+      <div><span>Per order</span><b>{{ live.caps.order | money }}</b></div>
+      <div><span>Bought per day</span><b>{{ live.caps.day | money }}</b></div>
+      <div><span>Pauses itself after losing</span><b>{{ live.caps.loss_usd | money }} or {{ (live.caps.loss_pct * 100) | round(0) | int }}%</b></div>
+    </div>
+    <div class="hint">It also pauses itself if 3 orders in a row fail or Alpaca says the account isn't active, and won't buy while
+      shorting is on, the margin multiplier isn't 1, or the news feed has stalled.</div>
+  </div>
+
+  <div class="grp danger">
+    <h3>Emergency</h3>
+    <button type="button" class="dangerbtn" onclick="document.getElementById('dlg-sell').showModal()">Sell everything and pause</button>
+    <span class="muted" style="font-size:12px;margin-left:8px">Market orders for every holding; at the next open if the market is closed.</span>
+  </div>
+</section>
+
+<dialog id="dlg-resume" class="dlg">
+  <form method="post" action="/live/resume">
+    <h3>Start trading real money?</h3>
+    <p>The live account will run <b>{{ live_info.follows }}</b> with your real money, up to {{ live.caps.order | money }} per order and
+      {{ live.caps.day | money }} a day. {% if live.locked %}It's still locked in .env, so no order goes out until LIVE_TRADING=true.{% endif %}</p>
+    <label>Type <b>LIVE</b> to confirm</label>
+    <input name="confirm" autocomplete="off" oninput="this.form.go.disabled = this.value.trim() !== 'LIVE'">
+    <div class="dlgbtns"><button type="button" class="ghost" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" name="go" class="resumebtn" disabled>Resume</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-sell" class="dlg">
+  <form method="post" action="/live/sell-all" id="sellform">
+    <h3>Sell everything?</h3>
+    <p>This sells <b>every position in your real-money account</b> at market price and pauses it. This can't be undone.</p>
+    <label>Type <b>SELL</b> to confirm</label>
+    <input name="confirm" autocomplete="off" oninput="this.form.go.disabled = this.value.trim() !== 'SELL'">
+    <div class="dlgbtns"><button type="button" class="ghost" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" name="go" class="dangerbtn" disabled>Sell everything</button></div>
+  </form>
+</dialog>
+{% elif live_setup %}
+<section class="card ppanel" id="panel-live"></section>
+{% endif %}
+
+<script>
+(function () {
+  // Switching strategies with "sell everything" ticked asks for SELL first
+  const ff = document.getElementById('followform');
+  if (ff) ff.addEventListener('submit', e => {
+    if (!document.getElementById('sellall').checked) return;
+    e.preventDefault();
+    const d = document.getElementById('dlg-sell'), f = document.getElementById('sellform');
+    f.querySelector('h3').textContent = 'Switch and sell everything?';
+    f.querySelector('p').innerHTML = 'This sells <b>every position in your real-money account</b> at market price, then switches strategy. This can\'t be undone.';
+    f.onsubmit = ev => { ev.preventDefault(); document.getElementById('confirm_sell').value = f.confirm.value.trim(); d.close(); ff.submit(); };
+    d.showModal();
+  });
+})();
+</script>
+
 <script>
 (function () {
   const tabs = document.querySelectorAll('.ptab');
   function show(id) {
-    tabs.forEach(t => { const on = t.dataset.p === id; t.classList.toggle('sel', on); t.setAttribute('aria-selected', on); });
+    tabs.forEach(t => { const on = t.dataset.p === id; t.classList.toggle('sel', on); t.setAttribute('aria-selected', on);
+                         if (on && t.dataset.theme) document.body.dataset.theme = t.dataset.theme; });
     document.querySelectorAll('.ppanel').forEach(p => p.classList.toggle('sel', p.id === 'panel-' + id));
     const u = new URL(location); u.searchParams.set('p', id); u.searchParams.delete('msg'); u.searchParams.delete('err');
     history.replaceState(null, '', u);

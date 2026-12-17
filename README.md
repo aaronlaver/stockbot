@@ -172,6 +172,25 @@ news says. Add or remove a ticker with an optional note. Enforced in `agent/risk
 order goes out, and excluded names are dropped from what the strategies consider. A profile that
 already holds an excluded stock can still sell it.
 
+**Live money (optional).** Your real Alpaca account, kept apart from the paper profiles:
+- It has no strategy of its own. It runs one paper profile's strategy and settings on its own money
+  (pick which in Settings → Live money). It doesn't copy that profile's trades. Switching keeps
+  current holdings unless you tick "Sell everything when switching" and type SELL.
+- It starts paused. Resuming takes typing LIVE, needs WEB_PASSWORD set, and resets the loss limit to
+  the account value at that moment. Paused means nothing runs at all, stops included, and pausing
+  cancels open orders. "Sell everything and pause" is the emergency exit.
+- Locks and caps live in `.env`, never the browser: `LIVE_TRADING=true` is required for any order,
+  `LIVE_MAX_ORDER_USD` and `LIVE_MAX_DAILY_BUY_USD` cap buys in dollars on top of the followed
+  profile's percentages, and it pauses itself after losing `LIVE_MAX_LOSS_USD` or
+  `LIVE_MAX_LOSS_PCT`, after 3 failed orders in a row, or if Alpaca says the account isn't active.
+  It won't buy (sells continue) while shorting is on, the margin multiplier isn't 1, or no articles
+  have arrived for 45 minutes during market hours.
+- Only the live slot, with the `LIVE_` keys, ever reaches Alpaca's real-money endpoint; every paper
+  profile is hard-wired to paper, and a paper profile pointed at a real account refuses to trade.
+- Colors: live pages are blue with a "Live money" strip, paper pages are amber, and a paused live
+  account is grey and striped. A chip in the header shows the live account's state on every page.
+- From the shell: `docker compose run --rm agent stockbot live status`, or `... stockbot live pause`.
+
 **Compare page** (`/compare`) charts each profile's return against SPY buy-and-hold on the same
 axes, with a scoreboard: value, today, period return, edge over SPY, trades, blocked trades, and
 AI cost. A strategy has to beat the SPY line to be worth running.

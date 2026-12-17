@@ -69,6 +69,10 @@ class Profile:
     guard_minutes: int = 15
     # Strategy-specific knobs
     options: dict = field(default_factory=dict)
+    # Real money (only the "live" profile built by stockbot.live): hard dollar caps from .env (0 = no buys)
+    live: bool = False
+    max_order_usd: float = 0.0
+    max_daily_buy_usd: float = 0.0
 
     @property
     def alpaca_key(self) -> str:

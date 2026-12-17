@@ -74,7 +74,12 @@
       <div class="muted" style="font-size:12px">Last pass {{ d.last_trade_run.started_at | ago(now) }} · {{ d.last_trade_run.status }}</div>
       <p style="margin:4px 0 10px">{{ d.last_trade_run.summary or '' }}</p>
     {% else %}
-      <div class="empty">{{ 'No trading passes yet.' if current.enabled else 'This profile is off. Turn it on in profiles.toml and add its Alpaca keys.' }}</div>
+      {% if current.live %}
+        <div class="empty">{{ 'No live passes yet.' if current.enabled else 'Paused. Nothing runs until you resume it.' }}
+          <a href="/settings?p=live">Live controls</a></div>
+      {% else %}
+        <div class="empty">{{ 'No trading passes yet.' if current.enabled else 'This profile is off. Turn it on in profiles.toml and add its Alpaca keys.' }}</div>
+      {% endif %}
     {% endif %}
     <div class="muted" style="font-size:12px">
       {% if not settings.agent_enabled %}Agents are turned off (AGENT_ENABLED=false).

@@ -4,18 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
-<title>stockbot · {{ title }}</title>
-<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-<link rel="icon" href="/static/favicon-32.png" sizes="32x32" type="image/png">
+{% set theme = theme or 'neutral' %}
+{% set icon = {'paper': 'icon-paper', 'paused': 'icon-paused'}.get(theme, 'icon') %}
+<title>{{ '● LIVE · ' if theme == 'live' else ('⏸ PAUSED · ' if theme == 'paused' else '') }}stockbot · {{ title }}</title>
+<link rel="icon" href="/static/{{ icon }}.svg" type="image/svg+xml">
+<link rel="icon" href="/static/{{ {'paper': 'favicon-paper-32', 'paused': 'favicon-paused-32'}.get(theme, 'favicon-32') }}.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<meta name="theme-color" content="#2f5bd3">
+<meta name="theme-color" content="{{ {'paper': '#b8691a', 'paused': '#6b7484'}.get(theme, '#2f5bd3') }}">
 <meta name="apple-mobile-web-app-title" content="stockbot">
 <style>
   :root {
     --bg: #f5f6f8; --card: #fff; --ink: #1c2330; --muted: #6b7484; --line: #e4e7ec;
     --up: #0f8a5f; --up-bg: #e6f5ee; --down: #c2362f; --down-bg: #fbeceb; --accent: #2f5bd3;
-    --warn-bg: #fff6e0; --warn-ink: #7a5300;
+    --warn-bg: #fff6e0; --warn-ink: #7a5300; --warn-line: #c2362f;
     --paper-bg: #e8eefc; --glow: rgba(47, 91, 211, .10); --bar: rgba(255, 255, 255, .78); --hover: rgba(28, 35, 48, .05);
     --shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 2px 6px rgba(16, 24, 40, .05);
   }
@@ -23,11 +25,31 @@
     :root {
       --bg: #12151b; --card: #1a1f27; --ink: #e6e9ef; --muted: #8b94a5; --line: #2a313c;
       --up: #3ccf91; --up-bg: #15302a; --down: #ff6b62; --down-bg: #3a1d1d; --accent: #7aa2ff;
-      --warn-bg: #3a2f12; --warn-ink: #f3cd6b;
+      --warn-bg: #3a2f12; --warn-ink: #f3cd6b; --warn-line: #ff6b62;
       --paper-bg: #1f2a47; --glow: rgba(122, 162, 255, .10); --bar: rgba(18, 21, 27, .78); --hover: rgba(230, 233, 239, .06);
       --shadow: 0 1px 2px rgba(0, 0, 0, .3);
     }
   }
+  /* Account themes: live money is blue, paper is amber, a paused live account is grey */
+  body[data-theme=paper] { --accent: #b8691a; --accent-soft: #fbefdc; --glow: rgba(214, 140, 50, .13); --paper-bg: #fbefdc; }
+  body[data-theme=live] { --accent: #2f5bd3; --accent-soft: #e8eefc; }
+  body[data-theme=paused] { --accent: #6b7484; --accent-soft: #eceef2; --glow: rgba(107, 116, 132, .08); }
+  @media (prefers-color-scheme: dark) {
+    body[data-theme=paper] { --accent: #e9a650; --accent-soft: #3a2a14; --glow: rgba(233, 166, 80, .10); --paper-bg: #3a2a14; }
+    body[data-theme=live] { --accent: #7aa2ff; --accent-soft: #1f2a47; }
+    body[data-theme=paused] { --accent: #9aa3b2; --accent-soft: #262b33; }
+  }
+  .strip { font-size: 12px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #fff;
+           background: var(--accent); }
+  .strip > div { max-width: 1200px; margin: 0 auto; padding: 5px 20px; display: flex; gap: 10px; align-items: center; }
+  .strip .why { font-weight: 500; letter-spacing: 0; text-transform: none; opacity: .92; }
+  .strip a { color: #fff; text-decoration: underline; font-weight: 600; letter-spacing: 0; text-transform: none; margin-left: auto; }
+  body[data-theme=paused] .strip { background: repeating-linear-gradient(135deg, #6b7484 0 12px, #5d6575 12px 24px); }
+  body[data-theme=paused] .wrap { background: repeating-linear-gradient(135deg, transparent 0 22px, rgba(107,116,132,.035) 22px 44px); }
+  .livechip { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; display: inline-flex; gap: 6px; align-items: center; }
+  .livechip.running { background: #2f5bd3; color: #fff; }
+  .livechip.paused { background: var(--line); color: var(--muted); }
+  .livechip:hover { text-decoration: none; filter: brightness(1.05); }
   * { box-sizing: border-box; }
   body { margin: 0; color: var(--ink); min-height: 100vh;
          background: radial-gradient(1200px 380px at 50% -120px, var(--glow), transparent 70%), var(--bg);
@@ -49,10 +71,12 @@
   nav .count { background: var(--down); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; margin-left: 4px; }
   .badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); }
   .badge.paper { background: var(--paper-bg); color: var(--accent); }
-  .badge.live { background: var(--down-bg); color: var(--down); font-weight: 600; }
+  .badge.live { background: #2f5bd3; color: #fff; font-weight: 700; }
   .badge.open { background: var(--up-bg); color: var(--up); }
   header .meta { margin-left: auto; color: var(--muted); font-size: 12px; }
-  .banner { background: var(--warn-bg); color: var(--warn-ink); padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
+  .banner { background: var(--card); color: var(--ink); border: 1px solid var(--warn-line); border-left: 4px solid var(--warn-line);
+            padding: 10px 14px 10px 12px; border-radius: 8px; margin-bottom: 12px; box-shadow: var(--shadow); }
+  .banner::before { content: "⚠"; color: var(--warn-line); font-weight: 700; margin-right: 8px; }
   .grid { display: grid; gap: 14px; }
   .kpis { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
   .two { grid-template-columns: 3fr 2fr; margin-bottom: 14px; }
@@ -83,16 +107,21 @@
   .profiles a:hover { text-decoration: none; border-color: var(--accent); }
   .profiles a.sel { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .profiles a.sel .dot { box-shadow: 0 0 0 2px #fff; }
+  .pillgap { width: 1px; background: var(--line); margin: 4px 6px; }
+  .profiles a.livepill { border-color: #2f5bd3; color: #2f5bd3; font-weight: 600; }
+  .profiles a.livepill.sel { background: #2f5bd3; color: #fff; }
+  .profiles a.livepill.paused { border-color: var(--line); color: var(--muted); }
+  .profiles a.livepill.paused.sel { background: #6b7484; border-color: #6b7484; color: #fff; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); display: inline-block; }
   .dot.on { background: var(--up); } .dot.nokeys { background: #d9a21b; }
   {% block style %}{% endblock %}
 </style>
 </head>
-<body>
+<body data-theme="{{ theme }}">
 <div class="topbar">
 <header>
   <a class="brand" href="/{{ '?p=' ~ current.id if current else '' }}" title="stockbot">
-    <img src="/static/icon.svg" alt=""><span class="word">stock<b>bot</b></span></a>
+    <img src="/static/{{ icon }}.svg" alt=""><span class="word">stock<b>bot</b></span></a>
   <nav>
     <a href="/{{ '?p=' ~ current.id if current else '' }}" class="{{ 'active' if tab == 'dashboard' }}">Dashboard</a>
     <a href="/compare" class="{{ 'active' if tab == 'compare' }}">Compare</a>
@@ -101,17 +130,35 @@
     <a href="/logs" class="{{ 'active' if tab == 'logs' }}">Logs{% if errors_24h %}<span class="count" title="Errors in the last 24 hours">{{ errors_24h }}</span>{% endif %}</a>
   </nav>
   {% block header_extra %}{% endblock %}
-  <span class="meta">Updated {{ now | local('%-I:%M:%S %p') }}{% if refresh %} · refreshes every {{ 'minute' if refresh == 60 else refresh ~ 's' }}{% endif %}</span>
+  {% if live_info %}
+    <a class="livechip {{ live_info.status }}" href="/settings?p=live" title="{{ live_info.reason or 'Real-money account' }}">
+      {% if live_info.status == 'running' %}● Live · {{ live_info.follows }}{% else %}⏸ Live paused{% endif %}</a>
+  {% endif %}
+  <span class="meta" title="{% if refresh %}Refreshes every {{ 'minute' if refresh == 60 else refresh ~ 's' }}{% endif %}">Updated {{ now | local('%-I:%M %p') }}</span>
 </header>
+{% if theme == 'paper' %}
+  <div class="strip"><div>Paper · practice money</div></div>
+{% elif theme == 'live' %}
+  <div class="strip"><div>Live money · following {{ live_info.follows if live_info else '' }}
+    {% if live_info and live_info.locked %}<span class="why">Locked in .env: no orders until LIVE_TRADING=true</span>{% endif %}</div></div>
+{% elif theme == 'paused' %}
+  <div class="strip"><div>Live money · paused <span class="why">{{ live_info.reason if live_info and live_info.reason else '' }}</span>
+    {% if tab != 'settings' %}<a href="/settings?p=live">Resume in Settings</a>{% endif %}</div></div>
+{% endif %}
 </div>
 <div class="wrap">
 {% if tab == 'dashboard' %}
 <div class="profiles">
-  {% for pr in profiles %}
+  {% for pr in profiles if not pr.live %}
     {% set st = 'on' if pr.enabled and pr.id in brokers else ('nokeys' if pr.enabled else '') %}
     <a href="/?p={{ pr.id }}" class="{{ 'sel' if current and pr.id == current.id }}"
        title="{{ pr.description }}{{ '' if st == 'on' else (' (enabled, but no Alpaca keys)' if st == 'nokeys' else ' (off)') }}">
       <span class="dot {{ st }}"></span>{{ pr.name }}</a>
+  {% endfor %}
+  {% for pr in profiles if pr.live %}
+    <span class="pillgap"></span>
+    <a href="/?p={{ pr.id }}" class="livepill {{ 'running' if live_info and live_info.status == 'running' else 'paused' }} {{ 'sel' if current and pr.id == current.id }}"
+       title="{{ pr.description }}">{{ '●' if live_info and live_info.status == 'running' else '⏸' }} Live money</a>
   {% endfor %}
 </div>
 {% endif %}

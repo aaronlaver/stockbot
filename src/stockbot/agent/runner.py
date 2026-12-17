@@ -145,11 +145,22 @@ def _exit(symbol: str, reason: str) -> Idea:
 def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strategy: Strategy,
               market: MarketData | None, now: datetime | None = None) -> RunResult:
     now = now or utcnow()
-    if not getattr(broker, "paper", True) or not s.alpaca_paper:
-        return RunResult("skipped", "Not a paper account. Stockbot only trades paper accounts.")
+    live_block = None
+    if p.live:
+        from stockbot import live
+
+        why = live.gate(session, s, broker)
+        if why:
+            return RunResult("skipped", f"Live: {why}.")
+    elif not getattr(broker, "paper", True) or not s.alpaca_paper:
+        return RunResult("skipped", "Not a paper account. Paper profiles only trade paper accounts.")
     clock = broker.clock()
     if not clock.is_open:
         return RunResult("skipped", "Market is closed.")
+    if p.live:
+        paused, live_block = live.preflight(session, s, broker, now)
+        if paused:
+            return RunResult("skipped", f"Live paused itself: {paused}")
 
     account = broker.account()
     holdings = broker.holdings()
@@ -160,6 +171,8 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
         return RunResult("skipped", proposal.skip_reason, proposal.cost)
 
     pause, spy_day = buy_pause(p, account, market, s.benchmark_symbol)
+    if live_block and not pause:
+        pause = live_block
     if pause:
         log.warning("[%s] buys paused: %s", p.id, pause)
 
@@ -167,7 +180,8 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
     today = list(session.scalars(select(Decision).where(
         Decision.profile == p.id, Decision.created_at >= start, Decision.status == "submitted")))
     state = RiskState(
-        account=account, holdings={h.symbol: h for h in holdings}, market_open=True, paper=True,
+        account=account, holdings={h.symbol: h for h in holdings}, market_open=True, paper=not p.live,
+        live_ok=p.live, live_bought_today_usd=sum(d.notional or 0 for d in today if d.side == "buy"),
         trades_today=sum(1 for d in today if d.side == "buy"),
         bought_today={d.symbol for d in today if d.side == "buy"},
         sold_today={d.symbol for d in today if d.side == "sell" and not (d.client_order_id or "").startswith(OPEN_PREFIX)},
@@ -283,8 +297,14 @@ def run_open_exit(session: Session, s: Settings, p: Profile, broker: Broker, now
     auction (market-on-open); Alpaca only takes fractional shares as day orders, so those are queued
     market orders that fill as trading starts."""
     now = now or utcnow()
-    if not getattr(broker, "paper", True) or not s.alpaca_paper:
-        return RunResult("skipped", "Not a paper account. Stockbot only trades paper accounts.")
+    if p.live:
+        from stockbot import live
+
+        why = live.gate(session, s, broker)
+        if why:
+            return RunResult("skipped", f"Live: {why}.")
+    elif not getattr(broker, "paper", True) or not s.alpaca_paper:
+        return RunResult("skipped", "Not a paper account. Paper profiles only trade paper accounts.")
     if not broker.is_trading_day(now.astimezone(NY).date()):
         return RunResult("skipped", "Not a trading day.")
     holdings = [h for h in broker.holdings() if h.qty > 0]

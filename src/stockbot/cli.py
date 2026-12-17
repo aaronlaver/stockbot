@@ -390,6 +390,35 @@ def list_profiles() -> None:
         typer.echo(f"{p.id:<10} {p.name:<24} strategy={p.strategy:<7} {state:<22} trades at {p.trade_times}")
 
 
+@app.command("live")
+def live_cmd(
+    action: Annotated[str, typer.Argument(help="status or pause")] = "status",
+) -> None:
+    """The real-money account. 'pause' stops everything and cancels open orders. Resume from Settings."""
+    from stockbot import live
+    from stockbot.agent.service import all_profiles, profile_broker
+
+    s = get_settings()
+    if action not in ("status", "pause"):
+        raise typer.BadParameter("action must be status or pause (resume from the dashboard's Settings tab)")
+    lp = next((p for p in all_profiles(s) if p.live), None)
+    broker = profile_broker(lp) if lp else None
+    with session_scope(s.database_url) as session:
+        if action == "pause":
+            live.pause(session, "Paused from the command line.", broker)
+        st = live.state(session)
+        typer.echo(f"Live: {st.status}" + (f" ({st.reason})" if st.reason else ""))
+        typer.echo(f"Follows: {st.follows or 'nothing yet'} · trading {'unlocked' if s.live_trading else 'locked in .env'}")
+        if broker is not None:
+            try:
+                a = broker.account()
+                typer.echo(f"Account: ${a.equity:,.2f} value, ${a.cash:,.2f} cash, {'PAPER keys!' if broker.paper else 'live endpoint'}")
+            except Exception as e:
+                typer.echo(f"Account: couldn't read it ({e})")
+        else:
+            typer.echo("Account: no LIVE_ALPACA_API_KEY / LIVE_ALPACA_SECRET_KEY in .env")
+
+
 @app.command("agent")
 def agent_once(
     kind: Annotated[str, typer.Argument(help="trade, premarket (morning review), guard (stop check), open_exit (sell at the open), or briefing")] = "trade",

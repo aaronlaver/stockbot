@@ -8,6 +8,7 @@ from stockbot.db.models import (
     ExcludedName,
     ExcludedSymbol,
     ForwardReturn,
+    LiveState,
     LLMUsage,
     LogEvent,
     ProfileOverride,
@@ -20,6 +21,7 @@ from stockbot.db.session import get_engine, migrate, session_scope
 
 __all__ = [
     "AgentRun",
+    "LiveState",
     "LLMUsage",
     "Article",
     "ArticleSymbol",

@@ -271,3 +271,17 @@ class ExcludedName(Base):
     pattern: Mapped[str] = mapped_column(String(100), unique=True)
     note: Mapped[str | None] = mapped_column(String(200))
     added_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+
+
+class LiveState(Base):
+    """The real-money account: one row. Paused by default; resuming needs the owner to type LIVE."""
+
+    __tablename__ = "live_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="paused")  # running | paused
+    follows: Mapped[str | None] = mapped_column(String(32))  # paper profile whose strategy it runs
+    reason: Mapped[str | None] = mapped_column(Text)  # why it's paused
+    changed_at: Mapped[datetime] = mapped_column(TZ, default=utcnow)
+    baseline_equity: Mapped[float | None] = mapped_column(Float)  # loss limit counts from here
+    baseline_at: Mapped[datetime | None] = mapped_column(TZ)

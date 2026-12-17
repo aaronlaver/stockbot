@@ -129,11 +129,28 @@ def create_app(
                     return Response(status_code=401, headers={"WWW-Authenticate": 'Basic realm="stockbot"'})
             return await call_next(request)
 
-    def base_ctx(session, tab: str, title: str, refresh: int | None, current: Profile | None = None) -> dict:
+    def live_info(session, profiles: list[Profile]) -> dict | None:
+        """Live account status for the header chip and themes, or None when there's no live account."""
+        from stockbot import live
+
+        lp = next((p for p in profiles if p.live), None)
+        if lp is None:
+            return None
+        st = live.state(session)
+        src = next((p for p in profiles if p.id == st.follows), None)
+        return {"status": st.status, "reason": st.reason, "follows": src.name if src else "nothing yet",
+                "follows_id": st.follows, "locked": not settings.live_trading, "changed_at": st.changed_at,
+                "baseline": st.baseline_equity}
+
+    def base_ctx(session, tab: str, title: str, refresh: int | None, current: Profile | None = None,
+                 theme: str | None = None) -> dict:
         profiles, brokers = current_setup()
+        info = live_info(session, profiles)
+        if theme is None and current is not None:
+            theme = ("live" if info and info["status"] == "running" else "paused") if current.live else "paper"
         return {"tab": tab, "title": title, "refresh": refresh, "now": utcnow(),
                 "errors_24h": errors_last_24h(session), "profiles": profiles, "current": current,
-                "brokers": brokers, "settings": settings}
+                "brokers": brokers, "settings": settings, "live_info": info, "theme": theme or "neutral"}
 
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, p: str | None = None):
@@ -268,6 +285,7 @@ def create_app(
         from stockbot.agent.service import file_profiles
 
         defaults = fixed_profiles if fixed_profiles is not None else file_profiles(settings)
+        defaults = [p for p in defaults if not p.live]  # the live account has its own panel
         return defaults, ov.apply(defaults, session)
 
     @app.get("/settings", response_class=HTMLResponse)
@@ -282,10 +300,18 @@ def create_app(
                           for f in ov.FIELDS if f.applies(d)]
                 cards.append({"profile": e, "groups": ov.grouped(fields), "n_changed": sum(x["changed"] for x in fields)})
             ids = [c["profile"].id for c in cards]
+            profiles, brokers = current_setup()
+            lp = next((x for x in profiles if x.live), None)
+            if lp is not None:
+                ids.append(lp.id)
             focus = p if p in ids else next((c["profile"].id for c in cards if c["profile"].enabled), ids[0] if ids else "")
-            ctx = base_ctx(session, "settings", "Settings", None)
+            info = live_info(session, profiles)
+            theme = (("live" if info and info["status"] == "running" else "paused") if focus == "live" else "paper")
+            ctx = base_ctx(session, "settings", "Settings", None, theme=theme)
             ctx.update(cards=cards, changes=ov.recent_changes(session), fields=ov.BY_KEY, msg=msg, err=err, focus=focus,
-                       names={d.id: d.name for d in defaults})
+                       names={**{d.id: d.name for d in defaults}, "live": "Live money"},
+                       live=live_panel(session, lp, brokers.get("live"), effective) if lp is not None else None,
+                       live_setup=lp is None)
             return templates.TemplateResponse(request, "settings.html", ctx)
 
     @app.post("/settings/save")
@@ -329,6 +355,128 @@ def create_app(
             n = ov.reset(session, prof)
         msg = f"{prof.name}: {n} setting{'s' if n != 1 else ''} reset to profiles.toml." if n else f"{prof.name} already matches profiles.toml."
         return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}", status_code=303)
+
+    # ------------------------------------------------------------ live money
+
+    def live_panel(session, lp: Profile, broker, effective: list[Profile]) -> dict:
+        from stockbot import live
+
+        st = live.state(session)
+        out = {"state": st, "profile": lp, "followable": live.followable(effective), "account": None, "error": None,
+               "checks": [], "locked": not settings.live_trading, "password": bool(settings.web_password),
+               "caps": {"order": settings.live_max_order_usd, "day": settings.live_max_daily_buy_usd,
+                        "loss_usd": settings.live_max_loss_usd, "loss_pct": settings.live_max_loss_pct}}
+        if broker is None:
+            out["error"] = "No Alpaca keys: add LIVE_ALPACA_API_KEY and LIVE_ALPACA_SECRET_KEY to .env."
+            return out
+        try:
+            out["account"] = broker.account()
+            out["holdings"] = broker.holdings()
+        except Exception as e:
+            out["error"] = f"Couldn't read the live account: {e}"
+            return out
+        checks = out["checks"]
+        checks.append(("Real-money account", not broker.paper,
+                       "Connected to Alpaca's live endpoint." if not broker.paper else "These keys are for a paper account."))
+        checks.append(("Account active", out["account"].status.upper() == "ACTIVE", f"Alpaca status: {out['account'].status}."))
+        try:
+            cfg = broker.account_config()
+            checks.append(("Shorting off", not cfg.get("shorting_enabled"),
+                           "Off." if not cfg.get("shorting_enabled") else "On: turn it off under Configuration in Alpaca."))
+            mult = cfg.get("max_margin_multiplier") or "default"
+            checks.append(("Margin multiplier 1", str(mult) in ("1", "1.0"),
+                           f"Set to {mult}." + ("" if str(mult) in ("1", "1.0") else " Set Max Margin Multiplier to 1 in Alpaca.")))
+        except Exception as e:
+            checks.append(("Account settings", False, f"Couldn't read them: {e}"))
+        checks.append(("Dashboard password", bool(settings.web_password),
+                       "Set." if settings.web_password else "Set WEB_PASSWORD in .env: this page controls real money."))
+        checks.append(("Live trading unlocked", settings.live_trading,
+                       "LIVE_TRADING=true." if settings.live_trading else "Locked: no orders until LIVE_TRADING=true in .env."))
+        return out
+
+    def _live_broker():
+        profiles, brokers = current_setup()
+        return next((p for p in profiles if p.live), None), brokers.get("live")
+
+    def _back(msg: str = "", err: str = ""):
+        from urllib.parse import quote
+
+        q = f"msg={quote(msg)}" if msg else f"err={quote(err)}"
+        return RedirectResponse(f"/settings?p=live&{q}", status_code=303)
+
+    @app.post("/live/pause")
+    async def live_pause(request: Request):
+        from stockbot import live
+
+        lp, broker = _live_broker()
+        with session_scope(settings.database_url) as session:
+            live.pause(session, "Paused by you.", broker)
+        return _back("Paused. Nothing runs on the live account until you resume it, and open orders were cancelled.")
+
+    @app.post("/live/resume")
+    async def live_resume(request: Request):
+        from stockbot import live
+
+        f = await _form(request)
+        if f.get("confirm", "").strip() != "LIVE":
+            return _back(err="Type LIVE to resume.")
+        if not settings.web_password:
+            return _back(err="Set WEB_PASSWORD in .env first: this page controls real money.")
+        lp, broker = _live_broker()
+        if lp is None or broker is None:
+            return _back(err="No live account keys in .env.")
+        if broker.paper:
+            return _back(err="These keys are for a paper account, not your live one.")
+        try:
+            acct = broker.account()
+        except Exception as e:
+            return _back(err=f"Couldn't read the live account: {e}")
+        with session_scope(settings.database_url) as session:
+            try:
+                live.resume(session, acct.equity)
+            except ValueError as e:
+                return _back(err=str(e))
+        lock = "" if settings.live_trading else " It's still locked in .env, so it won't place orders until LIVE_TRADING=true."
+        return _back(f"Running. The loss limit counts from ${acct.equity:,.2f}.{lock}")
+
+    @app.post("/live/follow")
+    async def live_follow(request: Request):
+        from stockbot import live
+
+        f = await _form(request)
+        pid = f.get("profile", "")
+        profiles, _ = current_setup()
+        if pid not in {p.id for p in live.followable(profiles)}:
+            return _back(err="Pick a paper profile to follow.")
+        lp, broker = _live_broker()
+        sold = []
+        with session_scope(settings.database_url) as session:
+            if f.get("sell_all") and f.get("confirm_sell", "").strip() == "SELL":
+                if not settings.live_trading or broker is None or broker.paper:
+                    return _back(err="Can't sell: live trading is locked in .env or the keys aren't for a live account.")
+                sold = live.sell_everything(session, broker, "sold everything when switching strategies (you asked)")
+            elif f.get("sell_all"):
+                return _back(err="Type SELL to confirm selling everything, or untick the box.")
+            live.follow(session, pid)
+        name = next((p.name for p in profiles if p.id == pid), pid)
+        extra = f" Sold {len(sold)} holding{'s' if len(sold) != 1 else ''}: {', '.join(sold)}." if sold else " Current holdings were kept."
+        return _back(f"Now following {name}.{extra}")
+
+    @app.post("/live/sell-all")
+    async def live_sell_all(request: Request):
+        from stockbot import live
+
+        f = await _form(request)
+        if f.get("confirm", "").strip() != "SELL":
+            return _back(err="Type SELL to confirm.")
+        lp, broker = _live_broker()
+        if not settings.live_trading or broker is None or broker.paper:
+            return _back(err="Can't sell: live trading is locked in .env or the keys aren't for a live account.")
+        with session_scope(settings.database_url) as session:
+            live.pause(session, "Paused after selling everything.", broker)
+            sold = live.sell_everything(session, broker, "sold everything (you asked)")
+        return _back(f"Paused, and sell orders placed for {len(sold)} holding{'s' if len(sold) != 1 else ''}"
+                     + (f": {', '.join(sold)}." if sold else ".") + " If the market is closed they fill at the next open.")
 
     @app.get("/healthz")
     def healthz():

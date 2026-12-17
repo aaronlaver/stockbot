@@ -173,6 +173,14 @@ class FakeBroker:
         return make_order(symbol, side, client_order_id, filled=False)
 
     fill_status = "filled"  # what order_status reports for every order
+    config = {"shorting_enabled": False, "max_margin_multiplier": "1", "trading_suspended": False}
+    cancelled = 0
+
+    def account_config(self):
+        return dict(self.config)
+
+    def cancel_open_orders(self):
+        self.cancelled += 1
 
     def order_status(self, client_order_id):
         return self.fill_status

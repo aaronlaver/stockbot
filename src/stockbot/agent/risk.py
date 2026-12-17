@@ -45,6 +45,8 @@ class RiskState:
     earnings_days_away: dict[str, int] = field(default_factory=dict)
     excluded: set[str] = field(default_factory=set)  # owner's do-not-buy list
     buy_pause: str | None = None  # free-fall protection: why buys (and rotation) are paused
+    live_ok: bool = False  # the real-money profile, already through stockbot.live.gate()
+    live_bought_today_usd: float = 0.0  # for the .env daily cap
 
 
 def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> list[Verdict]:
@@ -54,6 +56,7 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
     eq = state.account.equity
     reserve = eq * p.min_cash_pct
     approved = 0
+    live_spent = 0.0
     selling: set[str] = set()
 
     for item in ideas:
@@ -64,8 +67,8 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
         def reject(note: str) -> None:
             out.append(Verdict(item, False, note))
 
-        if not state.paper:
-            reject("live trading is disabled; stockbot only trades paper accounts")
+        if not state.paper and not (state.live_ok and p.live):
+            reject("real-money trading is only allowed for the live profile")
             continue
         if not state.market_open:
             reject("market is closed")
@@ -144,6 +147,9 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
             "cash reserve": cash - reserve,
             "per-stock cap": eq * p.max_position_pct - (state.holdings[sym].market_value if sym in state.holdings else 0.0),
         }
+        if p.live:  # hard dollar caps from .env, on top of the followed profile's percentages
+            caps["live per-order cap (.env)"] = p.max_order_usd
+            caps["live daily cap (.env)"] = p.max_daily_buy_usd - state.live_bought_today_usd - live_spent
         for name, cap in caps.items():
             if amount > cap:
                 amount = max(0.0, cap)
@@ -153,6 +159,7 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
             reject("; ".join(notes) or f"amount under ${p.min_order_usd:.2f} minimum")
             continue
         cash -= amount
+        live_spent += amount
         approved += 1
         out.append(Verdict(item, True, "; ".join(notes), notional=amount, article_ids=cited))
     return out

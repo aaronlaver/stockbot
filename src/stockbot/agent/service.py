@@ -15,10 +15,14 @@ log = logging.getLogger(__name__)
 
 
 def profile_broker(p: Profile) -> Broker | None:
-    """Each profile's own Alpaca account. Always the paper endpoint."""
+    """Each profile's own Alpaca account. Paper profiles always use the paper endpoint; only the
+    live profile (built by stockbot.live, with the LIVE_ keys) reaches the real-money endpoint."""
     if not p.has_keys:
         return None
-    return AlpacaBroker(p.alpaca_key, p.alpaca_secret, paper=True)
+    from stockbot import live
+
+    real = p.live and p.id == live.LIVE_ID and p.alpaca_key_env == live.KEY_ENV
+    return AlpacaBroker(p.alpaca_key, p.alpaca_secret, paper=not real)
 
 
 def market_data(s: Settings) -> MarketData | None:
@@ -62,9 +66,15 @@ def all_profiles(s: Settings) -> list[Profile]:
         from stockbot.db import session_scope
 
         with session_scope(s.database_url) as session:
+            from stockbot import live
             from stockbot.agent.profiles import one_per_account
 
-            return one_per_account(apply(profiles, session))
+            out = one_per_account(apply(profiles, session))
+            if live.has_keys():
+                lp = live.build(live.state(session), out, s)
+                if lp is not None:
+                    out.append(lp)
+            return out
     except Exception as e:  # e.g. the table doesn't exist yet during the first migration
         log.warning("couldn't apply dashboard settings, using profiles.toml as-is: %s", e)
         return profiles

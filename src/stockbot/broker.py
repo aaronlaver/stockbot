@@ -124,6 +124,8 @@ class Broker(Protocol):
         at_open: bool = False,
     ) -> OrderRow: ...
     def order_status(self, client_order_id: str) -> str: ...
+    def account_config(self) -> dict: ...
+    def cancel_open_orders(self) -> None: ...
 
 
 def _f(v) -> float:
@@ -282,6 +284,16 @@ class AlpacaBroker:
             qty=qty,
         )
         return self._row(self._call(self._client.submit_order, req), symbol, client_order_id)
+
+    def account_config(self) -> dict:
+        """The account's own trading settings: whether shorting is on, the margin multiplier."""
+        c = self._call(self._client.get_account_configurations)
+        return {"shorting_enabled": not bool(getattr(c, "no_shorting", False)),
+                "max_margin_multiplier": str(getattr(c, "max_margin_multiplier", "") or ""),
+                "trading_suspended": bool(getattr(c, "suspend_trade", False))}
+
+    def cancel_open_orders(self) -> None:
+        self._call(self._client.cancel_orders)
 
     def order_status(self, client_order_id: str) -> str:
         """Alpaca status of one order: new, partially_filled, filled, canceled, rejected..."""

@@ -173,4 +173,4 @@ def test_icons_are_served_without_the_password(db_url):
     for path in ("/static/icon.svg", "/static/apple-touch-icon.png", "/static/manifest.webmanifest", "/favicon.ico"):
         assert c.get(path).status_code == 200, path
     page = c.get("/", auth=("", "pw")).text
-    assert 'rel="icon" href="/static/icon.svg"' in page and 'class="brand"' in page
+    assert 'rel="icon" href="/static/icon-paper.svg"' in page and 'class="brand"' in page and 'data-theme="paper"' in page

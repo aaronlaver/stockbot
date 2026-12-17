@@ -14,6 +14,13 @@ class Settings(BaseSettings):
     alpaca_api_key: str = ""
     alpaca_secret_key: str = ""
     alpaca_paper: bool = True
+    # Real-money account (LIVE_ALPACA_API_KEY / LIVE_ALPACA_SECRET_KEY). Hard caps live here, not in
+    # the Settings tab, so nothing in the browser can raise them.
+    live_trading: bool = False  # master lock: no real-money order is placed until this is true
+    live_max_order_usd: float = 25.0
+    live_max_daily_buy_usd: float = 50.0
+    live_max_loss_usd: float = 20.0  # pause itself after losing this much since the last resume...
+    live_max_loss_pct: float = 0.10  # ...or this share of the account, whichever comes first (0 = off)
     alpaca_data_feed: str = "iex"
 
     # LLM used to score articles: anthropic, openai, or mistral.
