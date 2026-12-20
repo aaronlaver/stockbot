@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 
 from stockbot.agent.profiles import Profile
@@ -16,13 +18,17 @@ class Idea:
     rotation: bool = False  # sold to fund a stronger buy: cites the buy's article
 
 
+WHOLE_SHARE_BUFFER = 0.01
+
+
 @dataclass
 class Verdict:
     idea: Idea
     approved: bool
     note: str  # why rejected, or what was adjusted
     notional: float | None = None  # buys
-    qty: float | None = None  # sells
+    qty: float | None = None  # sells, and whole-share buys of stocks Alpaca won't sell in fractions
+    est_cost: float | None = None  # whole-share buys: qty x the latest price
     article_ids: list[int] = field(default_factory=list)
 
     @property
@@ -47,6 +53,7 @@ class RiskState:
     buy_pause: str | None = None  # free-fall protection: why buys (and rotation) are paused
     live_ok: bool = False  # the real-money profile, already through stockbot.live.gate()
     live_bought_today_usd: float = 0.0  # for the .env daily cap
+    prices: dict[str, float] = field(default_factory=dict)  # latest prices, for whole-share buys
 
 
 def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> list[Verdict]:
@@ -137,8 +144,13 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
         except Exception as e:
             reject(f"could not look up {sym}: {e}")
             continue
-        if not asset.tradable or not asset.fractionable:
-            reject(f"{sym} can't be bought in dollar amounts on Alpaca")
+        if not asset.tradable:
+            reject(f"{sym} isn't tradable on Alpaca")
+            continue
+        whole = not asset.fractionable  # Alpaca won't sell it in fractions: buy whole shares instead
+        price = state.prices.get(sym)
+        if whole and not price:
+            reject(f"{sym} can only be bought in whole shares and there's no current price to size it")
             continue
         amount = max(0.0, float(t.amount_usd))
         notes = []
@@ -157,6 +169,19 @@ def review(ideas: list[Idea], state: RiskState, p: Profile, asset_lookup) -> lis
         amount = round(amount, 2)
         if amount < p.min_order_usd:
             reject("; ".join(notes) or f"amount under ${p.min_order_usd:.2f} minimum")
+            continue
+        if whole:
+            # 1% headroom: a market order can fill a little above the last price
+            shares = math.floor(amount / (price * (1 + WHOLE_SHARE_BUFFER)))
+            if shares < 1:
+                reject(f"{sym} only trades in whole shares and one share (${price:,.2f}) is more than the ${amount:,.2f} budget")
+                continue
+            cost = round(shares * price, 2)
+            notes.append(f"{shares} whole share{'s' if shares != 1 else ''} at about ${price:,.2f}, since Alpaca won't sell it in fractions")
+            cash -= cost
+            live_spent += cost
+            approved += 1
+            out.append(Verdict(item, True, "; ".join(notes), qty=float(shares), est_cost=cost, article_ids=cited))
             continue
         cash -= amount
         live_spent += amount

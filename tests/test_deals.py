@@ -16,6 +16,7 @@ def test_target_detection_handles_old_scores():
     assert not is_acquisition_target("acquirer", 5)
     assert is_acquisition_target("merger_acquisition", 5)  # v2 score, strongly positive: the target
     assert not is_acquisition_target("merger_acquisition", 1)  # v2, mild: likely the buyer
+    assert not is_acquisition_target("merger_acquisition", 5, legacy=False)  # never enough to sell on
 
 
 def test_rules_skips_takeover_targets_but_buys_acquirers(session):
@@ -35,7 +36,8 @@ def test_target_news_days_ago_still_blocks_a_new_good_story(session):
     assert broker.placed == []
 
 
-def test_rules_sells_a_holding_that_becomes_a_target(session):
+def test_old_style_merger_scores_never_trigger_a_sale(session):
+    """A +5 in the old merger bucket can be a partnership or the company buying something (MU, Dec 17)."""
     bought(session, "rules", "TGT", ny(2026, 12, 10, 10, 0))
     upsert_articles(session, [make_item(1, symbols=("TGT",), created=ny(2026, 12, 15, 18, 0), headline="TGT to be acquired")])
     session.add(Score(article_id=1, symbol="TGT", prompt_version="v2", model="old", sentiment=5, relevance="primary",
@@ -43,9 +45,28 @@ def test_rules_sells_a_holding_that_becomes_a_target(session):
     session.commit()
     broker = TightBroker([hold("TGT", 60, entry=100, price=130)], cash=100.0)
     pass_(session, rules(), broker, FakeMarket())
+    assert not any(x[1] == "sell" for x in broker.placed)
+
+
+def test_rules_sells_a_holding_that_becomes_a_target(session):
+    bought(session, "rules", "TGT", ny(2026, 12, 10, 10, 0))
+    news(session, "TGT", 4, ny(2026, 12, 15, 18, 0), 1, event_type="acquisition_target")
+    broker = TightBroker([hold("TGT", 60, entry=100, price=130)], cash=100.0)
+    pass_(session, rules(), broker, FakeMarket())
     assert [(x[0], x[1]) for x in broker.placed] == [("TGT", "sell")]
     d = session.query(Decision).filter_by(symbol="TGT", side="sell").one()
     assert d.status == "submitted" and "being acquired" in d.reason
+
+
+def test_old_style_merger_scores_still_block_buys(session):
+    upsert_articles(session, [make_item(1, symbols=("TGT",), created=NOW - timedelta(days=3), headline="TGT deal")])
+    session.add(Score(article_id=1, symbol="TGT", prompt_version="v2", model="old", sentiment=5, relevance="primary",
+                      event_type="merger_acquisition", novelty="new", confidence=0.9, rationale="takeover"))
+    session.commit()
+    news(session, "TGT", 5, NOW - timedelta(minutes=20), 2)
+    broker = TightBroker([], cash=200.0)
+    pass_(session, rules(), broker, FakeMarket())
+    assert broker.placed == []
 
 
 def test_target_rules_can_be_turned_off(session):

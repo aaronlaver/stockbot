@@ -45,9 +45,12 @@ EVENT_TYPE_HELP = (
 LEGACY_TARGET_TYPE, LEGACY_TARGET_MIN_SENTIMENT = "merger_acquisition", 4
 
 
-def is_acquisition_target(event_type: str, sentiment: int) -> bool:
+def is_acquisition_target(event_type: str, sentiment: int, legacy: bool = True) -> bool:
+    """legacy=True also counts strongly positive old-style merger scores. Only use that where a false
+    match is cheap (skipping a buy), never to sell: a big partnership or a company buying something
+    else can score +4 in the old merger bucket too."""
     return event_type == "acquisition_target" or (
-        event_type == LEGACY_TARGET_TYPE and sentiment >= LEGACY_TARGET_MIN_SENTIMENT)
+        legacy and event_type == LEGACY_TARGET_TYPE and sentiment >= LEGACY_TARGET_MIN_SENTIMENT)
 
 
 class SymbolAssessment(BaseModel):

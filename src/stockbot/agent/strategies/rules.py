@@ -99,8 +99,8 @@ class RulesStrategy:
         # spread until the deal closes, with a big drop if it falls through.
         if bool(o.get("sell_acquisition_targets", True)):
             for sym in sorted(held - pi.exiting):
-                if sym in deals["target"]:
-                    aid = deals["target"][sym]
+                if sym in deals["target_sell"]:
+                    aid = deals["target_sell"][sym]
                     sells.append(Idea(TradeIdea(
                         symbol=sym, action="sell", amount_usd=0, sell_fraction=1.0,
                         reason="Rule: being acquired. The price has already jumped toward the offer; "
@@ -167,7 +167,8 @@ class RulesStrategy:
         from stockbot.scoring.schema import is_acquisition_target
 
         o = pi.profile.options
-        out: dict[str, dict[str, int]] = {"target": {}, "offering": {}}
+        # "target": blocks buys (old-style scores count). "target_sell": sells (new-style scores only).
+        out: dict[str, dict[str, int]] = {"target": {}, "target_sell": {}, "offering": {}}
         if not symbols:
             return out
         target_days = int(o.get("acquisition_lookback_days", 30))
@@ -186,6 +187,8 @@ class RulesStrategy:
             when = ensure_utc(created)
             if is_acquisition_target(sc.event_type, sc.sentiment) and when >= pi.now - timedelta(days=target_days):
                 out["target"][sc.symbol] = sc.article_id
+                if is_acquisition_target(sc.event_type, sc.sentiment, legacy=False):
+                    out["target_sell"][sc.symbol] = sc.article_id
             elif sc.event_type == "stock_offering" and offering_since is not None and when >= offering_since:
                 out["offering"][sc.symbol] = sc.article_id
         return out

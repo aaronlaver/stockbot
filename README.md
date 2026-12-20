@@ -116,6 +116,13 @@ weakest news goes first, then the one lagging SPY most. The buy must score highe
 holding's latest news. At most one rotation per pass and 20% of account value per day. The buy
 waits for the sale to fill (up to 30 seconds) and is capped by the cash actually available.
 
+**Downtrend rule (Claude analyst).** While SPY is below its 50-day average, Claude may still buy,
+but at most once per pass, at half its usual size, and only a stock beating SPY over the last 5
+days. Enforced in code even if the model proposes more.
+
+**Whole shares.** When Alpaca won't sell a stock in fractions, buys use as many whole shares as the
+budget covers (with 1% headroom for the fill price), and skip it only if one share costs more.
+
 **Selling at the open (`sell_at_open`).** At 9:20 to 9:28 ET every holding is queued to sell at
 9:30. Whole-share positions go into the opening auction; Alpaca only accepts fractional shares as
 day orders, so those are market orders that fill as trading starts. These sales don't count
@@ -127,7 +134,7 @@ acquisition target, acquirer, other merger news, stock offering, capital markets
 partnership, product, legal or regulatory, management, market or sector, other). Rules uses it:
 - No buys of a company with a takeover offer in the last 30 days. Its price has already jumped
   toward the offer. Buying the acquirer is still allowed.
-- A holding that becomes a takeover target is sold at the next pass, taking the jump instead of
+- A holding that becomes a takeover target (new-style scores only) is sold at the next pass, taking the jump instead of
   holding for the small spread until the deal closes.
 - No buys for 3 trading days after a company announces a stock offering (dilution).
 Each is a setting in the Settings tab. Scores from before categories were split (prompt v2) used

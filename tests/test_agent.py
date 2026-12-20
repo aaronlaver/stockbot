@@ -61,9 +61,12 @@ def seeded(session):
     return session
 
 
+UPTREND = {"SPY": 0.002}  # SPY gently above its 50-day average, so the downtrend rule stays out of the way
+
+
 def trade(session, profile, strategy, broker=None, market=None):
     broker = broker or FakeBroker()
-    market = market or FakeMarket(prices={"PENNY": 3.0})
+    market = market or FakeMarket(prices={"PENNY": 3.0}, trend=UPTREND)
     return broker, execute(session, profile.id, "trade", "2026-12-11 09:45", None,
                            lambda: run_trade(session, S, profile, broker, strategy, market))
 
@@ -189,7 +192,7 @@ def test_profiles_are_tracked_separately(seeded):
             lambda: run_trade(seeded, S, make_profile("rules", "rules"), a, RulesStrategy(), FakeMarket()))
     execute(seeded, "claude", "trade", "2026-12-11 09:45", None,
             lambda: run_trade(seeded, S, make_profile("claude", "claude"), b,
-                              ClaudeStrategy(FakeLLM(plan(idea("AMD", amount=20)))), FakeMarket()))
+                              ClaudeStrategy(FakeLLM(plan(idea("AMD", amount=20)))), FakeMarket(trend=UPTREND)))
     by_profile = {}
     for d in seeded.scalars(select(Decision).where(Decision.symbol == "AMD")):
         by_profile.setdefault(d.profile, []).append(d)
@@ -470,3 +473,65 @@ enabled = false
     assert "This profile is off" in c.get("/?p=rules").text
     cfg.write_text(cfg.read_text().replace("enabled = false", "enabled = true"))
     assert "This profile is off" not in c.get("/?p=rules").text  # picked up without restarting
+
+
+# ---------------------------------------------------------------- downtrend rule (Claude)
+
+def _with_msft(session):
+    upsert_articles(session, [make_item(4, symbols=("MSFT",), created=utcnow() - timedelta(hours=1), headline="Microsoft wins deal")])
+    session.commit()
+    run_scoring(session, FakeScorer(sentiment=4), 6, 3)
+
+
+def test_downtrend_allows_one_half_size_buy_that_beats_spy(seeded):
+    """SPY below its 50-day average: one buy at most, half size, and only if it's beating SPY."""
+    _with_msft(seeded)
+    down = FakeMarket(trend={"SPY": -0.002, "AMD": 0.004, "MSFT": -0.004})
+    llm = FakeLLM(plan(idea("AMD", amount=100), idea("MSFT", amount=100, ids=(4,))))
+    broker, run = trade(seeded, make_profile("claude", "claude"), ClaudeStrategy(llm), market=down)
+    assert [(p[0], p[2]) for p in broker.placed if p[1] == "buy"] == [("AMD", 50.25)]  # half of 10% of $1,005
+    assert "skipped MSFT, not beating SPY over 5 days" in run.summary and "AMD cut to half size" in run.summary
+    ctx = json.loads(llm.prompts[0].split("\n", 1)[1])
+    assert ctx["limits"]["max_buys_this_run"] == 1 and ctx["limits"]["max_per_buy_in_downtrend_usd"] == 50.25
+
+
+def test_downtrend_keeps_only_the_most_confident_buy(seeded):
+    _with_msft(seeded)
+    down = FakeMarket(trend={"SPY": -0.002, "AMD": 0.004, "MSFT": 0.004})
+    a, b = idea("AMD", amount=20), idea("MSFT", amount=20, ids=(4,))
+    b.confidence = 0.9
+    broker, run = trade(seeded, make_profile("claude", "claude"), ClaudeStrategy(FakeLLM(plan(a, b))), market=down)
+    assert [p[0] for p in broker.placed if p[1] == "buy"] == ["MSFT"]
+    assert "skipped AMD, one buy per pass" in run.summary
+
+
+def test_uptrend_leaves_claude_alone(seeded):
+    _with_msft(seeded)
+    broker, _ = trade(seeded, make_profile("claude", "claude"),
+                      ClaudeStrategy(FakeLLM(plan(idea("AMD", amount=20), idea("MSFT", amount=20, ids=(4,))))))
+    assert sorted(p[0] for p in broker.placed if p[1] == "buy") == ["AMD", "MSFT"]
+
+
+# ---------------------------------------------------------------- whole shares
+
+class WholeShareBroker(FakeBroker):
+    def asset(self, symbol):
+        from stockbot.broker import AssetInfo
+        return AssetInfo(symbol, True, symbol not in ("CHEAP", "PRICEY"))
+
+
+def test_whole_shares_when_alpaca_wont_sell_fractions(session):
+    from test_rotation import NOW, news
+
+    news(session, "CHEAP", 5, NOW - timedelta(minutes=30), 1)
+    news(session, "PRICEY", 5, NOW - timedelta(minutes=25), 2)
+    broker = WholeShareBroker(holdings=[])
+    m = FakeMarket(prices={"CHEAP": 3.5, "PRICEY": 400.0})
+    execute(session, "rules", "trade", "2026-12-16 10:00", None,
+            lambda: run_trade(session, S, make_profile("rules", "rules"), broker, RulesStrategy(), m, NOW))
+    placed = [(p[0], p[2], p[3]) for p in broker.placed if p[1] == "buy"]
+    # 10% of $1,005 = $100.50 -> 28 shares at $3.50 (with 1% headroom), never a dollar amount
+    assert placed == [("CHEAP", None, 28.0)]
+    d = {x.symbol: x for x in session.scalars(select(Decision))}
+    assert d["CHEAP"].qty == 28 and d["CHEAP"].notional == 98.0 and "28 whole shares" in d["CHEAP"].reason
+    assert d["PRICEY"].status == "rejected" and "one share ($400.00) is more than" in d["PRICEY"].reason

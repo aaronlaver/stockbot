@@ -30,6 +30,8 @@ from stockbot.timeutil import NY, ensure_utc
 
 log = logging.getLogger(__name__)
 
+DOWNTREND_SIZE = 0.5  # share of the usual per-order size while SPY is below its 50-day average
+
 SYSTEM = """\
 You manage a small PAPER stock portfolio (fake money, about $200) for an owner who is not a \
 trader. The goal is to learn whether news-driven decisions can beat simply holding SPY. Be \
@@ -43,7 +45,11 @@ outcomes). You can't trade the first jump; you are trying to catch the drift aft
 AND the price holding or extending its gain on heavier than normal volume. Good news that the \
 price ignores is a pass. A stock already far above its 50-day average or up sharply over 5 days \
 is extended; be wary of chasing.
-- Respect the market. In a downtrend or volatile market, trade less and smaller.
+- Respect the market. In a downtrend (SPY below its 50-day average), trade less and smaller: at \
+most one buy per pass, at half your usual size. A downtrend is not by itself a reason to buy \
+nothing. If one candidate has material, company-specific news AND is beating SPY over the last 5 \
+days (vs_spy_5d above zero), it can still be a buy. On a day the whole market jumps, a stock that \
+only moved with the market isn't confirmed; beating SPY is the test.
 - Earnings within the next couple of trading days are a coin flip; don't buy into them.
 
 Selling:
@@ -97,6 +103,27 @@ class ClaudeStrategy:
         return None
 
     # ------------------------------------------------------------------ inputs
+    @staticmethod
+    def _downtrend_limit(trades, feats, half_size: float):
+        """In a downtrend: one buy at most, only if it's beating SPY over 5 days, at half size.
+        Sells pass through untouched. Enforced here even if the model ignores the instructions."""
+        sells = [t for t in trades if t.action != "buy"]
+        buys = sorted((t for t in trades if t.action == "buy"), key=lambda t: t.confidence, reverse=True)
+        notes, keep = [], []
+        for t in buys:
+            f = feats.get(t.symbol)
+            if f is None or f.vs_spy_5d is None or f.vs_spy_5d <= 0:
+                notes.append(f"skipped {t.symbol}, not beating SPY over 5 days.")
+                continue
+            if keep:
+                notes.append(f"skipped {t.symbol}, one buy per pass.")
+                continue
+            if t.amount_usd > half_size:
+                notes.append(f"{t.symbol} cut to half size (${half_size:,.2f}).")
+                t = t.model_copy(update={"amount_usd": half_size})
+            keep.append(t)
+        return sells + keep, notes
+
     def _news(self, pi: PassInput) -> dict[str, list[Article]]:
         hours = float(pi.profile.options.get("news_hours", 24))
         since = pi.now - timedelta(hours=hours)
@@ -239,6 +266,9 @@ class ClaudeStrategy:
             } for a in [x for x in news.get(sym, []) if (x.id, sym) not in self._off_name][:limit]]
 
         eq = pi.account.equity or 1.0
+        regime = market_regime(spy)
+        downtrend = regime["trend"].startswith("downtrend")
+        half_size = round(eq * p.max_order_pct * DOWNTREND_SIZE, 2)
         payload = {
             "now_new_york": pi.now.astimezone(NY).strftime("%a %Y-%m-%d %H:%M"),
             "account": {"value": round(pi.account.equity, 2), "cash": round(pi.account.cash, 2),
@@ -247,12 +277,13 @@ class ClaudeStrategy:
                 "max_per_order_usd": round(eq * p.max_order_pct, 2),
                 "max_per_stock_usd": round(eq * p.max_position_pct, 2),
                 "cash_to_keep_usd": round(eq * p.min_cash_pct, 2),
-                "max_buys_this_run": p.max_trades_per_run,  # sells don't count
+                "max_buys_this_run": 1 if downtrend else p.max_trades_per_run,  # sells don't count
+                "max_per_buy_in_downtrend_usd": half_size if downtrend else None,
                 "automatic_stop_loss_pct": round(p.stop_loss_pct * 100) if p.stop_loss_pct else None,
                 "automatic_max_hold_days": p.max_hold_days or None,
                 "no_buys_within_trading_days_of_earnings": p.earnings_blackout_days or None,
             },
-            "market": market_regime(spy),
+            "market": regime,
             "holdings": [{
                 "symbol": h.symbol, "value": round(h.market_value, 2), "gain_pct": round(h.unrealized_plpc * 100, 2),
                 **positions.get(h.symbol, {}),
@@ -285,11 +316,16 @@ class ClaudeStrategy:
             for item in news_items(sym):
                 by_article.setdefault(item["article_id"], set()).add(sym)
 
+        trades, notes = list(plan.trades), []
+        if downtrend:
+            trades, notes = self._downtrend_limit(trades, feats, half_size)
         lead = plan.market_view.strip()
         if not plan.trades and plan.no_trade_reason:
             lead += " No trades: " + plan.no_trade_reason.strip()
+        if notes:
+            lead += " Downtrend rule: " + " ".join(notes)
         return Proposal(
-            ideas=[Idea(t) for t in plan.trades],
+            ideas=[Idea(t) for t in trades],
             lead=lead,
             valid_article_ids=set(by_article),
             symbols_by_article=by_article,

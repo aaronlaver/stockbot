@@ -188,6 +188,7 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
         valid_article_ids=proposal.valid_article_ids, symbols_by_article=proposal.symbols_by_article,
         universe=proposal.universe, earnings_days_away=proposal.earnings_days_away,
         excluded=excluded_symbols(session), buy_pause=pause,
+        prices=_buy_prices(proposal, market),
     )
     verdicts = review(exits + proposal.ideas, state, p, broker.asset)
 
@@ -221,18 +222,30 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
                     spendable = 0.0
                 if not filled:
                     log.warning("[%s] sells hadn't filled after %ss; buys limited to cash on hand", p.id, FILL_TIMEOUT)
-            if v.notional > spendable:
-                if spendable < p.min_order_usd:
-                    v.approved, v.note = False, "cash from today's sales wasn't available yet"
-                else:
-                    v.notional = round(spendable, 2)
-                    v.note = "; ".join(x for x in (v.note, f"reduced to ${v.notional:,.2f}, the cash available after sales") if x)
-            if v.approved:
-                spendable -= v.notional
+            if v.est_cost is not None:  # whole shares: drop shares until it fits
+                if v.est_cost > spendable:
+                    each = v.est_cost / v.qty
+                    fit = int(spendable // (each * 1.01))
+                    if fit < 1:
+                        v.approved, v.note = False, "cash from today's sales wasn't enough for one whole share"
+                    else:
+                        v.qty, v.est_cost = float(fit), round(fit * each, 2)
+                        v.note = "; ".join(x for x in (v.note, f"cut to {fit} share{'s' if fit != 1 else ''} to fit the cash available") if x)
+                if v.approved:
+                    spendable -= v.est_cost
+            else:
+                if v.notional > spendable:
+                    if spendable < p.min_order_usd:
+                        v.approved, v.note = False, "cash from today's sales wasn't available yet"
+                    else:
+                        v.notional = round(spendable, 2)
+                        v.note = "; ".join(x for x in (v.note, f"reduced to ${v.notional:,.2f}, the cash available after sales") if x)
+                if v.approved:
+                    spendable -= v.notional
         article_id = (v.article_ids or [a for a in t.article_ids if a in proposal.valid_article_ids] or [None])[0]
         d = Decision(
             profile=p.id, symbol=t.symbol, side=t.action,
-            notional=v.notional if t.action == "buy" else None, qty=v.qty,
+            notional=(v.notional if v.notional is not None else v.est_cost) if t.action == "buy" else None, qty=v.qty,
             reason=t.reason + (f" ({v.note})" if v.approved and v.note else ""),
             article_id=article_id, score_id=scores.get((article_id, t.symbol)),
             ref_price=refs.get(t.symbol), ref_spy_price=spy_ref, status="proposed",
@@ -252,6 +265,8 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
             if t.action == "sell":
                 pending_sells.append(d.client_order_id)
             amount = f"${v.notional:,.2f}" if v.notional else f"{v.qty:g} shares"
+            if t.action == "buy" and v.est_cost is not None:
+                amount = f"{v.qty:g} whole shares (~${v.est_cost:,.2f})"
             placed.append(f"{t.action} {t.symbol} {amount}")
             log.info("[%s] order: %s %s %s", p.id, t.action, t.symbol, amount)
         except Exception as e:
@@ -271,6 +286,18 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
     if pause:
         detail["buy_pause"] = pause
     return RunResult("ok", " ".join(x for x in parts if x), proposal.cost, detail)
+
+
+def _buy_prices(proposal, market: MarketData | None) -> dict[str, float]:
+    """Latest prices for the stocks this pass wants to buy (to size whole-share orders)."""
+    prices = {k: v for k, v in (proposal.ref_prices or {}).items() if v}
+    want = sorted({i.trade.symbol for i in proposal.ideas if i.trade.action == "buy"} - set(prices))
+    if want and market is not None:
+        try:
+            prices.update({k: v.price for k, v in market.snapshots(want).items() if v and v.price})
+        except Exception as e:
+            log.warning("could not price %s for whole-share sizing: %s", ", ".join(want), e)
+    return prices
 
 
 def buy_pause(p: Profile, account, market: MarketData | None, bench: str = "SPY") -> tuple[str | None, float | None]:
