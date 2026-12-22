@@ -23,6 +23,18 @@
   svg .area { fill: url(#eqfill); stroke: none; }
   svg .eq-top { stop-color: var(--accent); stop-opacity: .22; } svg .eq-bot { stop-color: var(--accent); stop-opacity: 0; }
   .scroll { overflow-x: auto; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .controls .note { font-size: 12px; color: var(--muted); }
+  .controls .livestate { font-weight: 600; font-size: 13px; margin-right: 4px; }
+  dialog.passdlg { max-width: 620px; width: calc(100% - 40px); }
+  .passdlg .phase { display: flex; align-items: center; gap: 10px; font-weight: 600; margin: 4px 0 10px; }
+  .passdlg .spin { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .passdlg .sum { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .passdlg table { font-size: 13px; margin-bottom: 14px; } .passdlg td { vertical-align: top; padding: 6px 8px 6px 0; }
+  .passdlg td.why { color: var(--muted); font-size: 12px; }
+  .passdlg .placed { color: var(--up); font-weight: 600; } .passdlg .planned { color: var(--accent); font-weight: 600; } .passdlg .blocked, .passdlg .error { color: var(--down); font-weight: 600; }
+  .controls .livestate.running { color: #2f5bd3; } .controls .livestate.paused { color: var(--muted); }
 {% endblock %}
 {% block header_extra %}
   {% if d.account %}
@@ -38,6 +50,8 @@
 {% endblock %}
 {% block content %}
 
+{% if msg %}<div class="ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="banner">{{ err }}</div>{% endif %}
 {% if d.broker_error %}<div class="banner">{{ d.broker_error }}</div>{% endif %}
 {% for w in d.health.warnings %}<div class="banner">{{ w }}</div>{% endfor %}
 {% if d.buy_pause %}<div class="banner">Free-fall protection: buys and rotation are paused because {{ d.buy_pause }}. Sells and stops keep working. It lifts on its own once the drop recovers, or tomorrow.</div>{% endif %}
@@ -86,6 +100,31 @@
       {% elif not current.enabled %}Off.
       {% elif next_pass %}Next pass {{ next_pass | local('%-I:%M %p') }} ET (trading days)
       {% else %}Next pass tomorrow at {{ current.trade_times.split(',')[0] }} ET (trading days){% endif %}
+    </div>
+    {% set pending = d.last_trade_run and d.last_trade_run.status in ('queued', 'running', 'awaiting', 'approved') %}
+    <div class="controls" id="livectl">
+      {% if current.live and live_info %}
+        {% if live_info.status == 'running' %}
+          <span class="livestate running">● Running</span>
+          <form method="post" action="/live/pause" class="inline"><input type="hidden" name="back" value="dashboard">
+            <button type="submit" class="pausebtn">⏸ Pause</button></form>
+        {% else %}
+          <span class="livestate paused">⏸ Paused</span>
+          <button type="button" class="resumebtn" onclick="document.getElementById('dlg-resume').showModal()">▶ Resume</button>
+        {% endif %}
+      {% endif %}
+      {% if pending %}
+        {% set lbl = {'queued': 'Pass queued…', 'running': 'Pass running…', 'awaiting': 'Review plan', 'approved': 'Placing orders…'} %}
+        <button type="button" onclick="passWatch({{ d.last_trade_run.id }})">{{ lbl[d.last_trade_run.status] }}</button>
+        <span class="note">{{ 'Waiting for your approval.' if d.last_trade_run.status == 'awaiting' else 'Click to follow it.' }}</span>
+      {% elif run_blocker %}
+        <button type="button" class="ghost" disabled title="{{ run_blocker }}">▶ Run a pass now</button>
+        <span class="note">{{ run_blocker }}</span>
+      {% else %}
+        <form method="post" action="/pass/run" class="inline" onsubmit="passStart(this); return false"><input type="hidden" name="p" value="{{ current.id }}">
+          <button type="submit">▶ Run a pass now</button></form>
+        <span class="note">Shows you the plan first; nothing is placed until you approve.</span>
+      {% endif %}
     </div>
     {% if current.strategy == 'claude' %}
     {% set budget = current.monthly_budget_usd %}
@@ -290,4 +329,103 @@
   </div>
 </section>
 
+
+{% if current.live and live_info %}
+<dialog id="dlg-resume" class="dlg">
+  <form method="post" action="/live/resume">
+    <input type="hidden" name="back" value="dashboard">
+    <h3>Start trading real money?</h3>
+    <p>The live account will run <b>{{ live_info.follows }}</b> with your real money, up to {{ settings.live_max_order_usd | money }} per order and
+      {{ settings.live_max_daily_buy_usd | money }} a day. {% if live_info.locked %}It's still locked in .env, so no order goes out until LIVE_TRADING=true.{% endif %}</p>
+    <label>Type <b>LIVE</b> to confirm</label>
+    <input name="confirm" autocomplete="off" oninput="this.form.go.disabled = this.value.trim() !== 'LIVE'">
+    <div class="dlgbtns"><button type="button" class="ghost" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" name="go" class="resumebtn" disabled>Resume</button></div>
+  </form>
+</dialog>
+{% endif %}
+
+<dialog id="dlg-run" class="dlg passdlg">
+  <h3>{{ 'Live pass' if current.live else 'Pass' }} · {{ current.name }}</h3>
+  <div class="phase"><span class="spin"></span><span id="run-phase">Requesting…</span></div>
+  <p class="sum" id="run-sum"></p>
+  <div id="run-actions"></div>
+  {% if current.live and live_info %}<p class="sum" id="run-live" hidden>Real money. Approving places these orders on your live account,
+    within {{ settings.live_max_order_usd | money }} per order and {{ settings.live_max_daily_buy_usd | money }} a day{% if live_info.locked %}
+    (locked in .env, so nothing goes out until LIVE_TRADING=true){% endif %}.</p>{% endif %}
+  <div class="dlgbtns">
+    <button type="button" class="ghost" id="run-cancel" hidden onclick="passCancel()">Cancel, place nothing</button>
+    <button type="button" class="{{ 'resumebtn' if current.live else '' }}" id="run-approve" hidden onclick="passApprove()">Approve and place</button>
+    <button type="button" class="ghost" id="run-close" onclick="location.reload()">Close</button></div>
+</dialog>
+<script>
+  const PHASES = { queued: 'Queued: the agent starts it within a minute…', running: 'Working: checking holdings, news and limits…',
+                   approved: 'Approved: placing the orders…' };
+  let runId = null;
+  const $ = id => document.getElementById(id);
+  const table = (rows) => rows.length ? '<table>' + rows.map(a =>
+      `<tr><td class="${esc(a.status)}">${esc(a.status)}</td><td>${esc(a.side)}</td><td class="sym">${esc(a.symbol)}</td>` +
+      `<td class="num">${esc(a.amount)}</td><td class="why">${esc(a.reason)}</td></tr>`).join('') + '</table>' : '';
+  function buttons(review) {
+    $('run-approve').hidden = $('run-cancel').hidden = !review; $('run-close').hidden = review;
+    if ($('run-live')) $('run-live').hidden = !review;
+  }
+  const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  function passShow(phase, done) {
+    const dlg = document.getElementById('dlg-run');
+    if (!dlg.open) dlg.showModal();
+    document.getElementById('run-phase').textContent = phase;
+    dlg.querySelector('.spin').style.display = done ? 'none' : '';
+  }
+  async function passStart(form) {
+    passShow('Requesting…');
+    try {
+      const r = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)),
+                                           headers: { 'X-Requested-With': 'fetch' } });
+      const j = await r.json();
+      if (j.error) { passShow(j.error, true); return false; }
+      passWatch(j.id);
+    } catch (e) { passShow("Couldn't reach stockbot: " + e, true); }
+    return false;
+  }
+  async function passWatch(id) {
+    runId = id; buttons(false); $('run-sum').textContent = ''; $('run-actions').innerHTML = '';
+    passShow('Checking…');
+    for (;;) {
+      let j;
+      try { j = await (await fetch('/pass/status/' + id)).json(); } catch (e) { j = null; }
+      if (j && j.error) { passShow(j.error, true); return; }
+      if (j && j.status === 'awaiting') { passReview(j); return; }
+      if (j && !(j.status in PHASES)) { passDone(j); return; }
+      if (j) passShow(PHASES[j.status]);
+      await new Promise(res => setTimeout(res, 3000));
+    }
+  }
+  function passReview(j) {
+    const n = j.plan.filter(a => a.status === 'planned').length;
+    passShow(`Plan ready: ${n} order${n === 1 ? '' : 's'} to approve` + (j.expires ? ` (expires ${j.expires})` : ''), true);
+    $('run-sum').textContent = j.summary;
+    $('run-actions').innerHTML = table(j.plan);
+    buttons(true);
+  }
+  async function passApprove() {
+    buttons(false); $('run-close').hidden = true; passShow('Approving…');
+    const j = await (await fetch('/pass/approve/' + runId, { method: 'POST' })).json();
+    if (j.error) { $('run-close').hidden = false; passShow(j.error, true); return; }
+    $('run-actions').innerHTML = ''; $('run-sum').textContent = '';
+    passWatch(runId);
+  }
+  async function passCancel() {
+    await fetch('/pass/cancel/' + runId, { method: 'POST' });
+    location.reload();
+  }
+  function passDone(j) {
+    const head = { ok: 'Done', skipped: 'Skipped', error: 'Failed' }[j.status] || j.status;
+    const placed = j.actions.filter(a => a.status === 'placed').length;
+    passShow(head + (j.actions.length ? ` · ${placed} order${placed === 1 ? '' : 's'} placed` : ' · no orders'), true);
+    $('run-sum').textContent = j.summary;
+    $('run-actions').innerHTML = table(j.actions);
+    buttons(false); $('run-close').hidden = false;
+  }
+</script>
 {% endblock %}

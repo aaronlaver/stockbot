@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}
+{% if refresh %}<noscript><meta http-equiv="refresh" content="{{ refresh }}"></noscript>{% endif %}
 {% set theme = theme or 'neutral' %}
 {% set icon = {'paper': 'icon-paper', 'paused': 'icon-paused'}.get(theme, 'icon') %}
 <title>{{ '● LIVE · ' if theme == 'live' else ('⏸ PAUSED · ' if theme == 'paused' else '') }}stockbot · {{ title }}</title>
@@ -77,6 +77,21 @@
   .banner { background: var(--card); color: var(--ink); border: 1px solid var(--warn-line); border-left: 4px solid var(--warn-line);
             padding: 10px 14px 10px 12px; border-radius: 8px; margin-bottom: 12px; box-shadow: var(--shadow); }
   .banner::before { content: "⚠"; color: var(--warn-line); font-weight: 700; margin-right: 8px; }
+  /* Buttons, notices and confirm dialogs shared by Dashboard and Settings */
+  button { font: inherit; border: 0; border-radius: 7px; padding: 7px 16px; background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  .ok { background: var(--up-bg); color: var(--up); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
+  form.inline { display: inline; }
+  .pausebtn { background: #6b7484; } .resumebtn { background: #2f5bd3; font-weight: 600; padding: 8px 20px; }
+  dialog.dlg { border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; max-width: 440px; background: var(--card); color: var(--ink);
+    box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+  dialog.dlg::backdrop { background: rgba(15, 20, 30, .45); }
+  dialog.dlg h3 { margin: 0 0 8px; font-size: 17px; } dialog.dlg p { margin: 0 0 14px; color: var(--muted); }
+  dialog.dlg label { font-size: 12px; color: var(--muted); }
+  dialog.dlg input { font: inherit; width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line); margin: 4px 0 14px;
+    background: var(--card); color: var(--ink); letter-spacing: 2px; }
+  .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   .grid { display: grid; gap: 14px; }
   .kpis { grid-template-columns: repeat(4, 1fr); margin-bottom: 14px; }
   .two { grid-template-columns: 3fr 2fr; margin-bottom: 14px; }
@@ -143,26 +158,39 @@
     {% if live_info and live_info.locked %}<span class="why">Locked in .env: no orders until LIVE_TRADING=true</span>{% endif %}</div></div>
 {% elif theme == 'paused' %}
   <div class="strip"><div>Live money · paused <span class="why">{{ live_info.reason if live_info and live_info.reason else '' }}</span>
-    {% if tab != 'settings' %}<a href="/settings?p=live">Resume in Settings</a>{% endif %}</div></div>
+    {% if tab == 'dashboard' and current and current.live %}<a href="#livectl">Resume below</a>
+    {% elif tab != 'settings' %}<a href="/settings?p=live">Resume in Settings</a>{% endif %}</div></div>
 {% endif %}
 </div>
 <div class="wrap">
 {% if tab == 'dashboard' %}
 <div class="profiles">
+  {% for pr in profiles if pr.live %}
+    <a href="/?p={{ pr.id }}" class="livepill {{ 'running' if live_info and live_info.status == 'running' else 'paused' }} {{ 'sel' if current and pr.id == current.id }}"
+       title="{{ pr.description }}">{{ '●' if live_info and live_info.status == 'running' else '⏸' }} Live money</a>
+    <span class="pillgap"></span>
+  {% endfor %}
   {% for pr in profiles if not pr.live %}
     {% set st = 'on' if pr.enabled and pr.id in brokers else ('nokeys' if pr.enabled else '') %}
     <a href="/?p={{ pr.id }}" class="{{ 'sel' if current and pr.id == current.id }}"
        title="{{ pr.description }}{{ '' if st == 'on' else (' (enabled, but no Alpaca keys)' if st == 'nokeys' else ' (off)') }}">
       <span class="dot {{ st }}"></span>{{ pr.name }}</a>
   {% endfor %}
-  {% for pr in profiles if pr.live %}
-    <span class="pillgap"></span>
-    <a href="/?p={{ pr.id }}" class="livepill {{ 'running' if live_info and live_info.status == 'running' else 'paused' }} {{ 'sel' if current and pr.id == current.id }}"
-       title="{{ pr.description }}">{{ '●' if live_info and live_info.status == 'running' else '⏸' }} Live money</a>
-  {% endfor %}
 </div>
 {% endif %}
 {% block content %}{% endblock %}
 </div>
+<script>
+  (() => {
+    const u = new URL(location);  // a notice shows once; a refresh shouldn't repeat it
+    if (u.searchParams.has('msg') || u.searchParams.has('err')) {
+      u.searchParams.delete('msg'); u.searchParams.delete('err'); history.replaceState(null, '', u);
+    }
+    {% if refresh %}
+    const tick = () => document.querySelector('dialog[open]') ? setTimeout(tick, 5000) : location.reload();
+    setTimeout(tick, {{ refresh * 1000 }});  // waits while a confirm box is open
+    {% endif %}
+  })();
+</script>
 </body>
 </html>

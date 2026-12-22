@@ -331,14 +331,14 @@ def _spy_day_pct(s: Settings, market) -> float | None:
         return None
 
 
-def _run_trade_job(session, s: Settings, p, market, now=None):
+def _run_trade_job(session, s: Settings, p, market, now=None, **mode):
     from stockbot.agent import RunResult, run_trade
     from stockbot.agent.service import profile_broker, strategy_for
 
     broker = profile_broker(p)
     if broker is None:
         return lambda: RunResult("skipped", f"No Alpaca keys for profile {p.id} ({p.alpaca_key_env}).")
-    return lambda: run_trade(session, s, p, broker, strategy_for(p, s), market, now)
+    return lambda: run_trade(session, s, p, broker, strategy_for(p, s), market, now, **mode)
 
 
 def _run_premarket_job(session, s: Settings, p, market, now=None):
@@ -467,7 +467,7 @@ def agent_loop(
     import signal
     import threading
 
-    from stockbot.agent import done_slots, due_slots, execute
+    from stockbot.agent import done_slots, due_slots, execute, execute_queued, queued_passes
     from stockbot.agent import earnings as earn
     from stockbot.agent.service import all_profiles, market_data, profile_broker
     from stockbot.timeutil import NY
@@ -517,6 +517,15 @@ def agent_loop(
                         elif active:
                             execute(session, pid, kind, slot, s.agent_model,
                                     _run_briefing_job(session, s, active, market))
+                    for run in queued_passes(session, now):  # "Run a pass now" from the dashboard
+                        p = by_id.get(run.profile)
+                        if p is None:
+                            run.status, run.summary = "skipped", "On-demand pass skipped: this profile is off or has no Alpaca keys."
+                            session.commit()
+                            continue
+                        # a new request gets a plan for you to approve; an approved plan gets placed
+                        mode = {"plan": (run.detail or {}).get("plan") or {}} if run.status == "approved" else {"preview": True}
+                        execute_queued(session, run, _run_trade_job(session, s, p, market, **mode))
             except Exception:
                 log.exception("agent schedule check failed")
         stop.wait(check_every)

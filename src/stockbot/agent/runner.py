@@ -143,7 +143,11 @@ def _exit(symbol: str, reason: str) -> Idea:
 
 
 def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strategy: Strategy,
-              market: MarketData | None, now: datetime | None = None) -> RunResult:
+              market: MarketData | None, now: datetime | None = None, preview: bool = False,
+              plan: dict | None = None) -> RunResult:
+    """One trading pass. preview=True stops before any order and returns the plan (status "awaiting")
+    for the dashboard to approve; plan= then places that approved plan, re-checked against every
+    limit with fresh account numbers, without asking the strategy again."""
     now = now or utcnow()
     live_block = None
     if p.live:
@@ -164,9 +168,12 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
 
     account = broker.account()
     holdings = broker.holdings()
-    exits = forced_exits(session, p, holdings, now, market)
-    pi = PassInput(session, s, p, account, holdings, now, market, {i.trade.symbol for i in exits})
-    proposal = strategy.propose(pi)
+    if plan is not None:
+        exits, proposal = plan_from_json(plan)
+    else:
+        exits = forced_exits(session, p, holdings, now, market)
+        pi = PassInput(session, s, p, account, holdings, now, market, {i.trade.symbol for i in exits})
+        proposal = strategy.propose(pi)
     if proposal.skip_reason and not exits:
         return RunResult("skipped", proposal.skip_reason, proposal.cost)
 
@@ -191,6 +198,8 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
         prices=_buy_prices(proposal, market),
     )
     verdicts = review(exits + proposal.ideas, state, p, broker.asset)
+    if preview:
+        return _preview(p, verdicts, exits, proposal, pause)
 
     refs = dict(proposal.ref_prices)
     spy_ref = refs.get(s.benchmark_symbol)
@@ -286,6 +295,58 @@ def run_trade(session: Session, s: Settings, p: Profile, broker: Broker, strateg
     if pause:
         detail["buy_pause"] = pause
     return RunResult("ok", " ".join(x for x in parts if x), proposal.cost, detail)
+
+
+def _amount(v) -> str:
+    if v.trade.action == "buy":
+        if v.est_cost is not None:
+            return f"{v.qty:g} whole shares (~${v.est_cost:,.2f})"
+        return f"${v.notional:,.2f}" if v.notional else f"${v.trade.amount_usd:,.2f}"
+    if v.qty:
+        return f"{v.qty:g} shares"
+    return "all" if v.trade.sell_fraction >= 1 else f"{v.trade.sell_fraction:.0%} of position"
+
+
+def _preview(p: Profile, verdicts, exits, proposal, pause) -> RunResult:
+    rows = [{"symbol": v.trade.symbol, "side": v.trade.action, "amount": _amount(v),
+             "status": "planned" if v.approved else "blocked",
+             "reason": v.trade.reason + (f" ({'Blocked: ' if not v.approved else ''}{v.note})" if v.note else "")}
+            for v in verdicts]
+    n = sum(1 for r in rows if r["status"] == "planned")
+    parts = [f"Buys paused: {pause}." if pause else "", proposal.skip_reason or proposal.lead,
+             f"Plans {n} order{'s' if n != 1 else ''}; nothing is placed until you approve." if n else "No orders to place."]
+    detail = dict(proposal.detail or {})
+    detail.update(plan=plan_to_json(exits, proposal), preview=rows, planned_at=utcnow().isoformat())
+    return RunResult(AWAITING if n else "ok", " ".join(x for x in parts if x), proposal.cost, detail)
+
+
+def plan_to_json(exits: list[Idea], proposal) -> dict:
+    def idea(i: Idea) -> dict:
+        return {"trade": i.trade.model_dump(), "forced": i.forced, "rotation": i.rotation}
+
+    return {"exits": [idea(i) for i in exits], "ideas": [idea(i) for i in proposal.ideas], "lead": proposal.lead,
+            "valid_article_ids": sorted(proposal.valid_article_ids),
+            "symbols_by_article": {str(k): sorted(v) for k, v in proposal.symbols_by_article.items()},
+            "universe": None if proposal.universe is None else sorted(proposal.universe),
+            "earnings_days_away": dict(proposal.earnings_days_away), "ref_prices": dict(proposal.ref_prices),
+            "detail": dict(proposal.detail or {}), "cost": proposal.cost}
+
+
+def plan_from_json(d: dict):
+    from stockbot.agent.strategies.base import Proposal
+
+    def idea(x: dict) -> Idea:
+        return Idea(TradeIdea(**x["trade"]), forced=x.get("forced", False), rotation=x.get("rotation", False))
+
+    proposal = Proposal(
+        ideas=[idea(x) for x in d.get("ideas", [])], lead=d.get("lead", ""),
+        valid_article_ids=set(d.get("valid_article_ids", [])),
+        symbols_by_article={int(k): set(v) for k, v in d.get("symbols_by_article", {}).items()},
+        universe=None if d.get("universe") is None else set(d["universe"]),
+        earnings_days_away=dict(d.get("earnings_days_away", {})), ref_prices=dict(d.get("ref_prices", {})),
+        # the plan's AI cost, shown on the run again; monthly spend counts it once, from the usage table
+        cost=d.get("cost", 0.0), detail=dict(d.get("detail", {})))
+    return [idea(x) for x in d.get("exits", [])], proposal
 
 
 def _buy_prices(proposal, market: MarketData | None) -> dict[str, float]:
@@ -702,6 +763,11 @@ def execute(session: Session, profile: str, kind: str, slot: str, model: str | N
     run = claim(session, profile, kind, slot, model)
     if run is None:
         return None
+    return _finish(session, run, job)
+
+
+def _finish(session: Session, run: AgentRun, job) -> AgentRun:
+    profile, kind, slot = run.profile, run.kind, run.slot
     try:
         r: RunResult = job()
         run = session.get(AgentRun, run.id)
@@ -714,6 +780,94 @@ def execute(session: Session, profile: str, kind: str, slot: str, model: str | N
         log.exception("[%s] %s %s failed", profile, kind, slot)
     session.commit()
     return run
+
+
+# ---------------------------------------------------------------- on-demand passes
+#
+# The dashboard's "Run a pass now" button doesn't trade from the web process. It queues a request,
+# and the agent loop runs it at its next check (within a minute), one job at a time, so an
+# on-demand pass can never overlap a scheduled pass on the same account.
+
+QUEUED = "queued"        # requested; the agent loop makes a plan (no orders)
+AWAITING = "awaiting"    # plan ready, waiting for you on the dashboard
+APPROVED = "approved"    # you approved; the agent loop places it
+OPEN_STATES = (QUEUED, "running", AWAITING, APPROVED)
+REQUEST_TTL = timedelta(minutes=15)  # a request the agent loop never picked up is dropped after this
+PLAN_TTL = timedelta(minutes=10)     # prices move: an unapproved plan expires after this
+
+
+def request_pass(session: Session, profile: str, model: str | None, now: datetime | None = None) -> tuple[AgentRun | None, str]:
+    """Queue an on-demand trading pass. Returns (run, "") or (None, why it was refused)."""
+    now = now or utcnow()
+    busy = session.scalars(
+        select(AgentRun).where(AgentRun.profile == profile, AgentRun.kind == "trade",
+                               AgentRun.status.in_(OPEN_STATES),
+                               AgentRun.started_at >= now - REQUEST_TTL)
+        .limit(1)
+    ).first()
+    if busy is not None:
+        return None, {QUEUED: "A pass is already queued.", AWAITING: "A plan is waiting for your approval.",
+                      APPROVED: "An approved plan is being placed."}.get(busy.status, "A pass is already running.")
+    run = AgentRun(profile=profile, kind="trade", slot=f"manual {now.astimezone(NY):%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d}",
+                   status=QUEUED, model=model, started_at=now, cost_usd=0.0,
+                   summary="Requested from the dashboard. Starts within a minute.")
+    session.add(run)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        return None, "A pass was just requested."
+    return run, ""
+
+
+def queued_passes(session: Session, now: datetime | None = None) -> list[AgentRun]:
+    """Requests (to plan) and approved plans (to place) waiting for the agent loop. Stale requests and
+    plans nobody approved in time are marked skipped and left out."""
+    now = now or utcnow()
+    out = []
+    for run in session.scalars(select(AgentRun).where(AgentRun.status.in_((QUEUED, AWAITING, APPROVED)))
+                               .order_by(AgentRun.started_at)):
+        if run.status == AWAITING:
+            if plan_expired(run, now):
+                run.status, run.summary = "skipped", "Plan expired: not approved within 10 minutes, so nothing was placed."
+        elif ensure_utc(run.started_at) < now - REQUEST_TTL:
+            run.status, run.summary = "skipped", "On-demand pass expired: the agent wasn't running to pick it up."
+        else:
+            out.append(run)
+    session.commit()
+    return out
+
+
+def plan_expired(run: AgentRun, now: datetime | None = None) -> bool:
+    made = (run.detail or {}).get("planned_at")
+    made = datetime.fromisoformat(made) if made else ensure_utc(run.started_at)
+    return made < (now or utcnow()) - PLAN_TTL
+
+
+def approve_plan(session: Session, run: AgentRun) -> str:
+    """Approve a waiting plan. Returns "" or why it can't be approved."""
+    if run.status != AWAITING:
+        return "This plan is no longer waiting for approval."
+    if plan_expired(run):
+        run.status, run.summary = "skipped", "Plan expired: not approved within 10 minutes, so nothing was placed."
+        session.commit()
+        return "This plan expired. Run a new pass for fresh prices."
+    run.status, run.summary = APPROVED, "Approved. Placing the orders within a minute."
+    session.commit()
+    return ""
+
+
+def cancel_plan(session: Session, run: AgentRun) -> None:
+    if run.status in (QUEUED, AWAITING):
+        run.status, run.summary = "skipped", "Cancelled by you. Nothing was placed."
+        session.commit()
+
+
+def execute_queued(session: Session, run: AgentRun, job) -> AgentRun:
+    """Run a queued request (or approved plan) through the same path as a scheduled pass."""
+    run.status, run.started_at, run.summary = "running", utcnow(), None
+    session.commit()
+    return _finish(session, run, job)
 
 
 def latest_briefing(session: Session) -> AgentRun | None:

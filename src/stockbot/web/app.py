@@ -153,16 +153,129 @@ def create_app(
                 "brokers": brokers, "settings": settings, "live_info": info, "theme": theme or "neutral"}
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request, p: str | None = None):
+    def dashboard(request: Request, p: str | None = None, msg: str = "", err: str = "", view: str = ""):
         profiles, brokers = current_setup()
+        if not p:  # open on the real-money account when there is one
+            p = next((x.id for x in profiles if x.live), None)
         prof = get_profile(profiles, p)
+        show_settings = view == "settings"
         with session_scope(settings.database_url) as session:
             d = build_dashboard(session, brokers.get(prof.id), profile_id=prof.id)
-            ctx = base_ctx(session, "dashboard", prof.name, 60, prof)
-            ctx.update(d=d, equity_path=equity_svg_path(d.equity),
+            # no auto-refresh while settings are open, so edits aren't lost
+            ctx = base_ctx(session, "dashboard", prof.name, None if show_settings else 60, prof)
+            ctx.update(profile_settings(session, prof, profiles, brokers), show_settings=show_settings)
+            ctx.update(d=d, equity_path=equity_svg_path(d.equity), msg=msg, err=err,
+                       run_blocker=pass_blocker(prof, brokers, d),
                        model=f"{settings.scorer_provider} / {scorer_model(settings)}",
                        next_pass=next_slot(utcnow(), prof.trade_times))
             return templates.TemplateResponse(request, "dashboard.html", ctx)
+
+    def pass_blocker(prof: Profile, brokers: dict, d=None) -> str | None:
+        """Why "Run a pass now" can't be used for this profile right now, or None."""
+        if not settings.agent_enabled:
+            return "Agents are turned off (AGENT_ENABLED=false)."
+        if prof.live and not prof.enabled:
+            return "The live account is paused. Resume it first."
+        if not prof.enabled:
+            return "This profile is off."
+        if prof.id not in brokers:
+            return "This profile has no Alpaca keys."
+        if d is not None and d.clock is not None and not d.clock.is_open:
+            return "The market is closed, so a pass would only skip."
+        return None
+
+    def _dash(pid: str, msg: str = "", err: str = "", settings_view: bool = False):
+        from urllib.parse import quote
+
+        q = f"&msg={quote(msg)}" if msg else (f"&err={quote(err)}" if err else "")
+        v = "&view=settings" if settings_view else ""
+        return RedirectResponse(f"/?p={quote(pid)}{v}{q}", status_code=303)
+
+    @app.post("/pass/run")
+    async def run_pass_now(request: Request):
+        from stockbot.agent import request_pass
+
+        f = await _form(request)
+        as_json = request.headers.get("x-requested-with") == "fetch"  # the dashboard's progress popup
+        profiles, brokers = current_setup()
+        prof = next((x for x in profiles if x.id == f.get("p", "")), None)
+        if prof is None:
+            return JSONResponse({"error": "Unknown profile."}) if as_json else RedirectResponse("/", status_code=303)
+        why = pass_blocker(prof, brokers)
+        if why:
+            return JSONResponse({"error": why}) if as_json else _dash(prof.id, err=why)
+        with session_scope(settings.database_url) as session:
+            run, why = request_pass(session, prof.id, prof.model if prof.strategy == "claude" else None)
+            run_id = run.id if run is not None else None
+        if run_id is None:
+            return JSONResponse({"error": why}) if as_json else _dash(prof.id, err=why)
+        if as_json:
+            return JSONResponse({"id": run_id})
+        return _dash(prof.id, msg="Pass requested. Within a minute it plans its trades, and nothing is placed until "
+                                  "you approve them here.")
+
+    @app.get("/pass/status/{run_id}")
+    def pass_status(run_id: int):
+        """Progress and outcome of one trading pass, for the dashboard's popup."""
+        from datetime import timedelta
+
+        from sqlalchemy import select
+
+        from stockbot.db.models import AgentRun, Decision
+
+        with session_scope(settings.database_url) as session:
+            run = session.get(AgentRun, run_id)
+            if run is None or run.kind != "trade":
+                return JSONResponse({"error": "No such pass."}, status_code=404)
+            from stockbot.agent.runner import AWAITING, PLAN_TTL, plan_expired
+
+            if run.status == AWAITING and plan_expired(run):
+                run.status, run.summary = "skipped", "Plan expired: not approved within 10 minutes, so nothing was placed."
+                session.commit()
+            actions, plan, expires = [], None, None
+            if run.status == AWAITING:
+                plan = (run.detail or {}).get("preview", [])
+                made = (run.detail or {}).get("planned_at")
+                expires = _local(datetime.fromisoformat(made) + PLAN_TTL, "%-I:%M %p") if made else None
+            elif run.status not in ("queued", "running", "approved"):
+                start = ensure_utc(run.started_at)
+                for d in session.scalars(select(Decision).where(
+                        Decision.profile == run.profile, Decision.created_at >= start,
+                        Decision.created_at <= start + timedelta(minutes=15)).order_by(Decision.id)):
+                    amount = (_money(d.notional) if d.notional else (f"{d.qty:g} shares" if d.qty else ""))
+                    actions.append({"symbol": d.symbol, "side": d.side, "amount": amount,
+                                    "status": {"submitted": "placed", "rejected": "blocked"}.get(d.status, d.status),
+                                    "reason": d.reason})
+            return JSONResponse({"status": run.status, "summary": run.summary or "", "cost": run.cost_usd or 0.0,
+                                 "actions": actions, "plan": plan, "expires": expires})
+
+    @app.post("/pass/approve/{run_id}")
+    def pass_approve(run_id: int):
+        from stockbot.agent import approve_plan
+        from stockbot.db.models import AgentRun
+
+        profiles, brokers = current_setup()
+        with session_scope(settings.database_url) as session:
+            run = session.get(AgentRun, run_id)
+            if run is None or run.kind != "trade":
+                return JSONResponse({"error": "No such pass."}, status_code=404)
+            prof = next((x for x in profiles if x.id == run.profile), None)
+            why = "This profile is gone." if prof is None else pass_blocker(prof, brokers)
+            if why:
+                return JSONResponse({"error": why})
+            why = approve_plan(session, run)
+        return JSONResponse({"error": why} if why else {"ok": True})
+
+    @app.post("/pass/cancel/{run_id}")
+    def pass_cancel(run_id: int):
+        from stockbot.agent import cancel_plan
+        from stockbot.db.models import AgentRun
+
+        with session_scope(settings.database_url) as session:
+            run = session.get(AgentRun, run_id)
+            if run is not None and run.kind == "trade":
+                cancel_plan(session, run)
+        return JSONResponse({"ok": True})
 
     @app.get("/compare", response_class=HTMLResponse)
     def compare(request: Request, period: str = "1M"):
@@ -288,31 +401,27 @@ def create_app(
         defaults = [p for p in defaults if not p.live]  # the live account has its own panel
         return defaults, ov.apply(defaults, session)
 
-    @app.get("/settings", response_class=HTMLResponse)
-    def settings_page(request: Request, msg: str = "", err: str = "", p: str = ""):
+    def profile_settings(session, prof: Profile, profiles: list[Profile], brokers: dict) -> dict:
+        """What the dashboard's Settings section needs for one profile."""
         from stockbot.agent import overrides as ov
 
-        with session_scope(settings.database_url) as session:
-            defaults, effective = defaults_and_effective(session)
-            cards = []
-            for d, e in zip(defaults, effective):
-                fields = [{"f": f, "value": f.get(e), "default": f.get(d), "changed": not ov._same(f.get(e), f.get(d))}
-                          for f in ov.FIELDS if f.applies(d)]
-                cards.append({"profile": e, "groups": ov.grouped(fields), "n_changed": sum(x["changed"] for x in fields)})
-            ids = [c["profile"].id for c in cards]
-            profiles, brokers = current_setup()
-            lp = next((x for x in profiles if x.live), None)
-            if lp is not None:
-                ids.append(lp.id)
-            focus = p if p in ids else next((c["profile"].id for c in cards if c["profile"].enabled), ids[0] if ids else "")
-            info = live_info(session, profiles)
-            theme = (("live" if info and info["status"] == "running" else "paused") if focus == "live" else "paper")
-            ctx = base_ctx(session, "settings", "Settings", None, theme=theme)
-            ctx.update(cards=cards, changes=ov.recent_changes(session), fields=ov.BY_KEY, msg=msg, err=err, focus=focus,
-                       names={**{d.id: d.name for d in defaults}, "live": "Live money"},
-                       live=live_panel(session, lp, brokers.get("live"), effective) if lp is not None else None,
-                       live_setup=lp is None)
-            return templates.TemplateResponse(request, "settings.html", ctx)
+        defaults, effective = defaults_and_effective(session)
+        card = None
+        for dflt, e in zip(defaults, effective):
+            if dflt.id == prof.id:
+                fields = [{"f": f, "value": f.get(e), "default": f.get(dflt), "changed": not ov._same(f.get(e), f.get(dflt))}
+                          for f in ov.FIELDS if f.applies(dflt)]
+                card = {"profile": e, "groups": ov.grouped(fields), "n_changed": sum(x["changed"] for x in fields)}
+        livep = live_panel(session, prof, brokers.get("live"), effective) if prof.live else None
+        changes = [ch for ch in ov.recent_changes(session, 200) if ch.profile == prof.id][:40]
+        return {"c": card, "live": livep, "changes": changes, "fields": ov.BY_KEY}
+
+    @app.get("/settings")
+    def settings_page(p: str = "", msg: str = "", err: str = ""):
+        """Settings now live on each profile's dashboard; old links land there."""
+        profiles, _ = current_setup()
+        pid = p if any(x.id == p for x in profiles) else ""
+        return _dash(pid, msg, err, settings_view=True)
 
     @app.post("/settings/save")
     async def settings_save(request: Request):
@@ -326,18 +435,18 @@ def create_app(
             defaults, _ = defaults_and_effective(session)
             prof = next((d for d in defaults if d.id == pid), None)
             if prof is None:
-                return RedirectResponse(f"/settings?err={quote('Unknown profile')}", status_code=303)
+                return _dash("", err="Unknown profile", settings_view=True)
             try:
                 changes = ov.save(session, prof, f)
             except ValueError as e:
-                return RedirectResponse(f"/settings?p={pid}&err={quote(f'{prof.name}: {e}')}", status_code=303)
+                return _dash(pid, err=f"{prof.name}: {e}", settings_view=True)
         if not changes:
             msg = f"{prof.name}: nothing changed."
         else:
             msg = f"{prof.name}: saved " + ", ".join(
                 f"{ov.BY_KEY[k].label.lower()} {ov.BY_KEY[k].display(o)} → {ov.BY_KEY[k].display(n)}" for k, o, n in changes
             ) + ". Takes effect at the next pass."
-        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}", status_code=303)
+        return _dash(pid, msg, settings_view=True)
 
     @app.post("/settings/reset")
     async def settings_reset(request: Request):
@@ -351,10 +460,10 @@ def create_app(
             defaults, _ = defaults_and_effective(session)
             prof = next((d for d in defaults if d.id == pid), None)
             if prof is None:
-                return RedirectResponse(f"/settings?err={quote('Unknown profile')}", status_code=303)
+                return _dash("", err="Unknown profile", settings_view=True)
             n = ov.reset(session, prof)
         msg = f"{prof.name}: {n} setting{'s' if n != 1 else ''} reset to profiles.toml." if n else f"{prof.name} already matches profiles.toml."
-        return RedirectResponse(f"/settings?p={pid}&msg={quote(msg)}", status_code=303)
+        return _dash(pid, msg, settings_view=True)
 
     # ------------------------------------------------------------ live money
 
@@ -398,20 +507,20 @@ def create_app(
         profiles, brokers = current_setup()
         return next((p for p in profiles if p.live), None), brokers.get("live")
 
-    def _back(msg: str = "", err: str = ""):
-        from urllib.parse import quote
-
-        q = f"msg={quote(msg)}" if msg else f"err={quote(err)}"
-        return RedirectResponse(f"/settings?p=live&{q}", status_code=303)
+    def _back(msg: str = "", err: str = "", to: str = ""):
+        """Back to the live dashboard, with its Settings section open if that's where the form was."""
+        return _dash("live", msg, err, settings_view=(to == "settings"))
 
     @app.post("/live/pause")
     async def live_pause(request: Request):
         from stockbot import live
 
+        f = await _form(request)
         lp, broker = _live_broker()
         with session_scope(settings.database_url) as session:
             live.pause(session, "Paused by you.", broker)
-        return _back("Paused. Nothing runs on the live account until you resume it, and open orders were cancelled.")
+        return _back("Paused. Nothing runs on the live account until you resume it, and open orders were cancelled.",
+                     to=f.get("back", ""))
 
     @app.post("/live/resume")
     async def live_resume(request: Request):
@@ -419,25 +528,25 @@ def create_app(
 
         f = await _form(request)
         if f.get("confirm", "").strip() != "LIVE":
-            return _back(err="Type LIVE to resume.")
+            return _back(to=f.get("back", ""), err="Type LIVE to resume.")
         if not settings.web_password:
-            return _back(err="Set WEB_PASSWORD in .env first: this page controls real money.")
+            return _back(to=f.get("back", ""), err="Set WEB_PASSWORD in .env first: this page controls real money.")
         lp, broker = _live_broker()
         if lp is None or broker is None:
-            return _back(err="No live account keys in .env.")
+            return _back(to=f.get("back", ""), err="No live account keys in .env.")
         if broker.paper:
-            return _back(err="These keys are for a paper account, not your live one.")
+            return _back(to=f.get("back", ""), err="These keys are for a paper account, not your live one.")
         try:
             acct = broker.account()
         except Exception as e:
-            return _back(err=f"Couldn't read the live account: {e}")
+            return _back(to=f.get("back", ""), err=f"Couldn't read the live account: {e}")
         with session_scope(settings.database_url) as session:
             try:
                 live.resume(session, acct.equity)
             except ValueError as e:
-                return _back(err=str(e))
+                return _back(to=f.get("back", ""), err=str(e))
         lock = "" if settings.live_trading else " It's still locked in .env, so it won't place orders until LIVE_TRADING=true."
-        return _back(f"Running. The loss limit counts from ${acct.equity:,.2f}.{lock}")
+        return _back(to=f.get("back", ""), msg=f"Running. The loss limit counts from ${acct.equity:,.2f}.{lock}")
 
     @app.post("/live/follow")
     async def live_follow(request: Request):
@@ -447,20 +556,20 @@ def create_app(
         pid = f.get("profile", "")
         profiles, _ = current_setup()
         if pid not in {p.id for p in live.followable(profiles)}:
-            return _back(err="Pick a paper profile to follow.")
+            return _back(to=f.get("back", ""), err="Pick a paper profile to follow.")
         lp, broker = _live_broker()
         sold = []
         with session_scope(settings.database_url) as session:
             if f.get("sell_all") and f.get("confirm_sell", "").strip() == "SELL":
                 if not settings.live_trading or broker is None or broker.paper:
-                    return _back(err="Can't sell: live trading is locked in .env or the keys aren't for a live account.")
+                    return _back(to=f.get("back", ""), err="Can't sell: live trading is locked in .env or the keys aren't for a live account.")
                 sold = live.sell_everything(session, broker, "sold everything when switching strategies (you asked)")
             elif f.get("sell_all"):
-                return _back(err="Type SELL to confirm selling everything, or untick the box.")
+                return _back(to=f.get("back", ""), err="Type SELL to confirm selling everything, or untick the box.")
             live.follow(session, pid)
         name = next((p.name for p in profiles if p.id == pid), pid)
         extra = f" Sold {len(sold)} holding{'s' if len(sold) != 1 else ''}: {', '.join(sold)}." if sold else " Current holdings were kept."
-        return _back(f"Now following {name}.{extra}")
+        return _back(to=f.get("back", ""), msg=f"Now following {name}.{extra}")
 
     @app.post("/live/sell-all")
     async def live_sell_all(request: Request):
@@ -468,14 +577,14 @@ def create_app(
 
         f = await _form(request)
         if f.get("confirm", "").strip() != "SELL":
-            return _back(err="Type SELL to confirm.")
+            return _back(to=f.get("back", ""), err="Type SELL to confirm.")
         lp, broker = _live_broker()
         if not settings.live_trading or broker is None or broker.paper:
-            return _back(err="Can't sell: live trading is locked in .env or the keys aren't for a live account.")
+            return _back(to=f.get("back", ""), err="Can't sell: live trading is locked in .env or the keys aren't for a live account.")
         with session_scope(settings.database_url) as session:
             live.pause(session, "Paused after selling everything.", broker)
             sold = live.sell_everything(session, broker, "sold everything (you asked)")
-        return _back(f"Paused, and sell orders placed for {len(sold)} holding{'s' if len(sold) != 1 else ''}"
+        return _back(to=f.get("back", ""), msg=f"Paused, and sell orders placed for {len(sold)} holding{'s' if len(sold) != 1 else ''}"
                      + (f": {', '.join(sold)}." if sold else ".") + " If the market is closed they fill at the next open.")
 
     @app.get("/healthz")

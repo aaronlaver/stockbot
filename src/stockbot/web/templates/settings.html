@@ -34,9 +34,6 @@
   .actions { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; margin: 14px -16px -14px;
     padding: 12px 16px; background: var(--card); border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
   .actions .note { font-size: 12px; color: var(--muted); margin-left: auto; }
-  button { font: inherit; border: 0; border-radius: 7px; padding: 7px 16px; background: var(--accent); color: #fff; cursor: pointer; }
-  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
-  .ok { background: var(--up-bg); color: var(--up); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
   details.hist > summary { cursor: pointer; list-style: none; }
   details.hist > summary::-webkit-details-marker { display: none; }
   details.hist > summary h2 { display: inline; }
@@ -47,8 +44,6 @@
   .livebig { font-size: 18px; font-weight: 650; margin-bottom: 10px; }
   .livebig.running { color: #2f5bd3; } .livebig.paused { color: var(--muted); }
   .livebig span { font-size: 13px; font-weight: 500; color: var(--muted); }
-  form.inline { display: inline; }
-  .pausebtn { background: #6b7484; } .resumebtn { background: #2f5bd3; font-weight: 600; padding: 8px 20px; }
   .dangerbtn { background: var(--down); }
   .lstats { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 14px; }
   .lstats span { display: block; font-size: 12px; color: var(--muted); } .lstats b { font-size: 17px; }
@@ -57,15 +52,6 @@
   .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
   table.checks { width: auto; } table.checks td { padding: 5px 14px 5px 0; border: 0; } td.ok { color: var(--up); font-weight: 700; } td.bad { color: var(--down); font-weight: 700; }
   .grp.danger h3 { color: var(--down); }
-  dialog.dlg { border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; max-width: 440px; background: var(--card); color: var(--ink);
-    box-shadow: 0 20px 50px rgba(0,0,0,.25); }
-  dialog.dlg::backdrop { background: rgba(15, 20, 30, .45); }
-  dialog.dlg h3 { margin: 0 0 8px; font-size: 17px; } dialog.dlg p { margin: 0 0 14px; color: var(--muted); }
-  dialog.dlg label { font-size: 12px; color: var(--muted); }
-  dialog.dlg input { font: inherit; width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--line); margin: 4px 0 14px;
-    background: var(--card); color: var(--ink); letter-spacing: 2px; }
-  .dlgbtns { display: flex; justify-content: flex-end; gap: 8px; }
-  button:disabled { opacity: .45; cursor: not-allowed; }
 {% endblock %}
 {% block content %}
 {% if msg %}<div class="ok">{{ msg }}</div>{% endif %}
@@ -74,6 +60,11 @@
   (outlined in blue) and takes effect at the next pass. Every change is logged in the history below.</p>
 
 <div class="ptabs" role="tablist">
+  {% if live %}{% set running = live.state.status == 'running' %}
+  <a class="ptab livetab {{ 'running' if running else 'paused' }} {{ 'sel' if focus == 'live' }}" href="/settings?p=live" data-p="live"
+     data-theme="{{ 'live' if running else 'paused' }}" role="tab">{{ '●' if running else '⏸' }} Live money</a>
+  <span class="tabgap"></span>
+  {% endif %}
   {% for c in cards %}{% set pr = c.profile %}
   {% set st = 'on' if pr.enabled and pr.id in brokers else ('nokeys' if pr.enabled else '') %}
   <a class="ptab {{ 'sel' if focus == pr.id }}" href="/settings?p={{ pr.id }}" data-p="{{ pr.id }}" data-theme="paper" role="tab"
@@ -83,11 +74,6 @@
     <span class="unsaved">unsaved</span>
   </a>
   {% endfor %}
-  {% if live %}{% set running = live.state.status == 'running' %}
-  <span class="tabgap"></span>
-  <a class="ptab livetab {{ 'running' if running else 'paused' }} {{ 'sel' if focus == 'live' }}" href="/settings?p=live" data-p="live"
-     data-theme="{{ 'live' if running else 'paused' }}" role="tab">{{ '●' if running else '⏸' }} Live money</a>
-  {% endif %}
 </div>
 
 {% for c in cards %}
