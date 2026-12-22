@@ -78,7 +78,8 @@
     {% endif %}
   </div>
   <div class="card">
-    <h2>{{ current.name }}</h2>
+    <div style="display:flex;align-items:center;gap:8px"><h2 style="margin:0">{{ current.name }}</h2>
+      <button type="button" class="ghost setbtn" onclick="toggleSettings()" style="margin-left:auto">⚙ Settings</button></div>
     <div class="muted" style="font-size:12px;margin:-4px 0 4px">{{ current.description }}</div>
     <div style="font-size:12px;margin:0 0 8px"><span class="muted">Decides with:</span>
       {% if current.strategy == 'claude' %}{{ current.model }} ({{ current.provider }})
@@ -89,8 +90,7 @@
       <p style="margin:4px 0 10px">{{ d.last_trade_run.summary or '' }}</p>
     {% else %}
       {% if current.live %}
-        <div class="empty">{{ 'No live passes yet.' if current.enabled else 'Paused. Nothing runs until you resume it.' }}
-          <a href="/settings?p=live">Live controls</a></div>
+        <div class="empty">{{ 'No live passes yet.' if current.enabled else 'Paused. Nothing runs until you resume it.' }}</div>
       {% else %}
         <div class="empty">{{ 'No trading passes yet.' if current.enabled else 'This profile is off. Turn it on in profiles.toml and add its Alpaca keys.' }}</div>
       {% endif %}
@@ -138,6 +138,20 @@
       agent + briefing cap {{ settings.agent_monthly_budget_usd | money }})</div>
   </div>
 </section>
+<section class="card" id="settings" {{ '' if show_settings else 'hidden' }}>
+{% include "_settings.html" %}
+</section>
+<script>
+  function toggleSettings(open) {
+    const sec = document.getElementById('settings');
+    open = open === undefined ? sec.hidden : open;
+    sec.hidden = !open;
+    const u = new URL(location);
+    if (open) u.searchParams.set('view', 'settings'); else u.searchParams.delete('view');
+    history.replaceState(null, '', u);
+    if (open) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+</script>
 {% if d.account %}
 <section class="grid kpis">
   <div class="card kpi">
@@ -331,18 +345,6 @@
 
 
 {% if current.live and live_info %}
-<dialog id="dlg-resume" class="dlg">
-  <form method="post" action="/live/resume">
-    <input type="hidden" name="back" value="dashboard">
-    <h3>Start trading real money?</h3>
-    <p>The live account will run <b>{{ live_info.follows }}</b> with your real money, up to {{ settings.live_max_order_usd | money }} per order and
-      {{ settings.live_max_daily_buy_usd | money }} a day. {% if live_info.locked %}It's still locked in .env, so no order goes out until LIVE_TRADING=true.{% endif %}</p>
-    <label>Type <b>LIVE</b> to confirm</label>
-    <input name="confirm" autocomplete="off" oninput="this.form.go.disabled = this.value.trim() !== 'LIVE'">
-    <div class="dlgbtns"><button type="button" class="ghost" onclick="this.closest('dialog').close()">Cancel</button>
-      <button type="submit" name="go" class="resumebtn" disabled>Resume</button></div>
-  </form>
-</dialog>
 {% endif %}
 
 <dialog id="dlg-run" class="dlg passdlg">
